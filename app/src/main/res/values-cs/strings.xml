@@ -1,0 +1,285 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AdobeBetter</string>
+
+    <!-- Navigation & Main Tabs -->
+    <string name="tab_folders">Složky</string>
+    <string name="tab_all_files">Všechny soubory</string>
+    <string name="tab_favorites">Oblíbené</string>
+    <string name="tab_settings">Nastavení</string>
+
+    <!-- Permissions & Storage -->
+    <string name="storage_permission_title">Doporučen plný přístup k úložišti</string>
+    <string name="storage_permission_desc">Udělte přístup ke všem souborům pro procházení všech složek v telefonu, správu duplicit a neomezené otevírání souborů.</string>
+    <string name="grant_storage_access">Povolit přístup</string>
+    <string name="open_file_picker">Vybrat soubor</string>
+    <string name="add_folder">Přidat složku</string>
+    <string name="root_internal_storage">Úložiště</string>
+    <string name="root_downloads">Stažené</string>
+    <string name="root_documents">Dokumenty</string>
+    <string name="root_pictures">Obrázky</string>
+    <string name="root_dcim">DCIM</string>
+    <string name="folder_up">Nahoru</string>
+    <string name="create_folder">Nová složka</string>
+    <string name="folder_name_hint">Název složky</string>
+    <string name="create">Vytvořit</string>
+    <string name="refresh">Obnovit</string>
+
+    <!-- Browser Controls & Filters -->
+    <string name="search_files_hint">Hledat soubory, složky, štítky…</string>
+    <string name="filter_all">Vše</string>
+    <string name="filter_pdf">PDF</string>
+    <string name="filter_images">Obrázky</string>
+    <string name="filter_text">Text</string>
+    <string name="view_grid">Mřížka</string>
+    <string name="view_list">Seznam</string>
+    <string name="sort_by">Seřadit podle</string>
+    <string name="sort_name_asc">Názvu (A → Z)</string>
+    <string name="sort_name_desc">Názvu (Z → A)</string>
+    <string name="sort_date_desc">Data úpravy (nejnovější)</string>
+    <string name="sort_date_asc">Data úpravy (nejstarší)</string>
+    <string name="sort_size_desc">Velikosti (největší)</string>
+    <string name="sort_size_asc">Velikosti (nejmenší)</string>
+    <string name="sort_type_asc">Typu</string>
+
+    <!-- File Browser Empty / Status -->
+    <string name="empty_folder_title">V této složce nejsou žádné podporované soubory</string>
+    <string name="empty_folder_subtitle">Podporované formáty: PDF, JPG, PNG, WebP, TXT, MD, CSV, JSON, XML.</string>
+    <string name="empty_all_files_title">Žádné odpovídající soubory nenalezeny</string>
+    <string name="empty_favorites_title">Zatím žádné oblíbené ani připnuté soubory</string>
+    <string name="empty_favorites_subtitle">Klepněte na hvězdičku u libovolného souboru nebo jej upravte v Nastavení souboru.</string>
+    <string name="loading_files">Prohledávání úložiště…</string>
+    <string name="folder_items_count">%1$d položek</string>
+    <string name="pdf_pages_count">%1$d stran</string>
+    <string name="custom_settings_badge">Vlastní</string>
+    <string name="locked_pdf_label">Zamčené PDF</string>
+
+    <!-- Deduplication -->
+    <string name="hide_duplicates_toggle">Skrýt přesné duplicity</string>
+    <string name="duplicates_hidden_banner">Skryto %1$d přesných duplicitních souborů</string>
+    <string name="duplicates_found_banner">Nalezeno %1$d skupin duplicit</string>
+    <string name="manage_duplicates">Spravovat duplicity</string>
+    <string name="duplicate_badge">%1$d×</string>
+    <string name="duplicates_dialog_title">Přesné duplicitní soubory</string>
+    <string name="duplicates_dialog_subtitle">Níže uvedené soubory mají shodný obsah (SHA-256) i velikost. Ponechte doporučený originál a odstraňte nadbytečné kopie.</string>
+    <string name="duplicate_original_tag">Doporučený originál</string>
+    <string name="delete_copy">Smazat kopii</string>
+    <string name="no_duplicates_found">Žádné přesné duplicitní soubory nebyly nalezeny.</string>
+
+    <!-- File Actions Menu -->
+    <string name="action_open_window">Otevřít v samostatném okně</string>
+    <string name="action_open_in_app">Otevřít</string>
+    <string name="action_file_settings">Nastavení souboru</string>
+    <string name="action_regenerate_preview">Obnovit náhled</string>
+    <string name="action_rename">Přejmenovat</string>
+    <string name="action_duplicate_file">Duplikovat soubor</string>
+    <string name="action_delete">Smazat</string>
+    <string name="action_share">Sdílet</string>
+    <string name="action_info">Podrobnosti</string>
+    <string name="action_favorite">Oblíbené</string>
+    <string name="action_unfavorite">Odebrat z oblíbených</string>
+    <string name="rename_dialog_title">Přejmenovat soubor</string>
+    <string name="new_name_hint">Nový název souboru</string>
+    <string name="delete_confirm_title">Smazat soubor?</string>
+    <string name="delete_confirm_message">Opravdu chcete trvale smazat „%1$s“?</string>
+    <string name="file_info_title">Podrobnosti souboru</string>
+    <string name="file_info_path">Cesta</string>
+    <string name="file_info_size">Velikost</string>
+    <string name="file_info_modified">Upraveno</string>
+    <string name="file_info_type">Typ</string>
+    <string name="file_info_hash">SHA-256</string>
+
+    <!-- Open Windows Switcher -->
+    <string name="open_windows_title">Otevřená okna (%1$d)</string>
+    <string name="open_window_page_info">Strana %1$d/%2$d</string>
+    <string name="unsaved_changes_dot">Neuloženo</string>
+    <string name="close_window">Zavřít okno</string>
+
+    <!-- Per-File Settings Sheet -->
+    <string name="file_settings_title">Nastavení souboru</string>
+    <string name="display_name_override">Vlastní zobrazovaný název</string>
+    <string name="display_name_override_hint">Ponechte prázdné pro skutečný název souboru</string>
+    <string name="reading_mode_label">Režim čtení</string>
+    <string name="reading_mode_follow_default">Podle výchozího</string>
+    <string name="reading_mode_continuous">Souvislé svislé</string>
+    <string name="reading_mode_single_horizontal">Jedna strana (přejetím)</string>
+    <string name="reading_mode_single_vertical">Jedna strana (svisle)</string>
+    <string name="color_filter_label">Barevný filtr stránky</string>
+    <string name="color_filter_follow_default">Podle výchozího</string>
+    <string name="color_filter_original">Původní</string>
+    <string name="color_filter_dark_invert">Tmavá inverze</string>
+    <string name="color_filter_sepia">Sépie</string>
+    <string name="color_filter_high_contrast">Vysoký kontrast</string>
+    <string name="zoom_mode_label">Výchozí přiblížení</string>
+    <string name="zoom_mode_follow_default">Podle výchozího</string>
+    <string name="zoom_mode_fit_width">Přizpůsobit šířce</string>
+    <string name="zoom_mode_fit_page">Přizpůsobit straně</string>
+    <string name="zoom_mode_custom">Vlastní (%1$d%%)</string>
+    <string name="orientation_lock_label">Zámek orientace</string>
+    <string name="orientation_follow_default">Podle výchozího</string>
+    <string name="orientation_auto">Automaticky</string>
+    <string name="orientation_portrait">Na výšku</string>
+    <string name="orientation_landscape">Na šířku</string>
+    <string name="keep_screen_on_label">Nevypínat obrazovku</string>
+    <string name="remember_position_label">Pamatovat si stranu a pozici</string>
+    <string name="page_rotation_label">Dodatečné otočení stran</string>
+    <string name="degrees_value">%1$d°</string>
+    <string name="is_favorite_label">Oblíbený</string>
+    <string name="is_pinned_label">Připnout nahoru</string>
+    <string name="tags_label">Štítky</string>
+    <string name="tags_hint">práce, faktura, návod…</string>
+    <string name="notes_label">Poznámky</string>
+    <string name="notes_hint">Osobní poznámky k tomuto souboru…</string>
+    <string name="save_behavior_label">Výchozí způsob uložení</string>
+    <string name="save_behavior_follow_default">Podle výchozího</string>
+    <string name="save_behavior_ask">Zeptat se pokaždé</string>
+    <string name="save_behavior_copy">Uložit jako kopii</string>
+    <string name="save_behavior_overwrite">Přepsat originál</string>
+    <string name="use_global_default">Výchozí</string>
+    <string name="enabled_override">Zapnuto</string>
+    <string name="disabled_override">Vypnuto</string>
+    <string name="reset_to_global_defaults">Obnovit výchozí</string>
+    <string name="apply_as_global_defaults">Použít jako globální</string>
+    <string name="settings_saved">Nastavení uloženo</string>
+
+    <!-- Global Settings & Language -->
+    <string name="settings_section_language">Jazyk</string>
+    <string name="language_label">Jazyk aplikace</string>
+    <string name="lang_system">Výchozí systému</string>
+    <string name="lang_english">English</string>
+    <string name="lang_czech">Čeština</string>
+    <string name="lang_russian">Русский</string>
+
+    <string name="settings_section_appearance">Vzhled a prohlížeč</string>
+    <string name="theme_label">Motiv</string>
+    <string name="theme_system">Systémový</string>
+    <string name="theme_light">Světlý</string>
+    <string name="theme_dark">Tmavý</string>
+    <string name="open_separate_window_default">Vždy otevírat soubory v samostatném okně</string>
+    <string name="open_separate_window_desc">Otevře každý dokument ve vlastním okně Androidu (viditelné v Přehledu aplikací i rozdělené obrazovce).</string>
+
+    <string name="settings_section_reading_defaults">Výchozí nastavení dokumentů</string>
+    <string name="settings_section_cache">Náhledy a mezipaměť</string>
+    <string name="thumbnail_cache_size">Mezipaměť náhledů: %1$s</string>
+    <string name="rebuild_all_previews">Znovu vytvořit všechny náhledy</string>
+    <string name="cache_cleared_message">Mezipaměť náhledů vymazána — náhledy se spolehlivě znovu vygenerují.</string>
+
+    <!-- GitHub Updater -->
+    <string name="settings_section_updates">Aktualizace (GitHub)</string>
+    <string name="current_version_label">Nainstalovaná verze: %1$s</string>
+    <string name="github_repo_label">GitHub repozitář</string>
+    <string name="github_repo_hint">vlastník/repozitář</string>
+    <string name="check_for_updates">Zkontrolovat aktualizace</string>
+    <string name="checking_updates">Kontrola vydání na GitHubu…</string>
+    <string name="update_available_title">Je dostupná aktualizace: %1$s</string>
+    <string name="update_release_notes">Poznámky k vydání</string>
+    <string name="update_no_apk_found">Na GitHubu je novější verze (%1$s), ale neobsahuje soubor APK.</string>
+    <string name="download_update">Stáhnout aktualizaci (%1$s)</string>
+    <string name="download_update_generic">Stáhnout aktualizaci</string>
+    <string name="downloading_update">Stahování APK… %1$d%%</string>
+    <string name="install_update">Nainstalovat aktualizaci</string>
+    <string name="install_permission_needed">Povolte instalaci aplikací z AdobeBetter v nastavení Androidu a pak znovu klepněte na Nainstalovat.</string>
+    <string name="open_install_settings">Povolit instalaci aplikací</string>
+    <string name="up_to_date_message">Používáte nejnovější verzi (%1$s).</string>
+    <string name="no_releases_yet_message">Pro %1$s zatím nebylo na GitHubu publikováno žádné vydání.</string>
+    <string name="update_error_message">Kontrola aktualizací selhala: %1$s</string>
+    <string name="last_checked_label">Naposledy zkontrolováno: %1$s</string>
+    <string name="never_checked">Nikdy</string>
+    <string name="open_on_github">Zobrazit na GitHubu</string>
+
+    <!-- Document Window & Common Actions -->
+    <string name="cancel">Zrušit</string>
+    <string name="save">Uložit</string>
+    <string name="save_copy">Uložit jako kopii</string>
+    <string name="overwrite_original">Přepsat originál</string>
+    <string name="apply">Použít</string>
+    <string name="close">Zavřít</string>
+    <string name="undo">Zpět</string>
+    <string name="redo">Znovu</string>
+    <string name="search">Hledat</string>
+    <string name="export_menu">Uložit a exportovat</string>
+    <string name="unsaved_changes_title">Neuložené změny</string>
+    <string name="unsaved_changes_message">V souboru „%1$s“ máte neuložené úpravy. Co chcete udělat?</string>
+    <string name="discard_changes">Zahodit</string>
+    <string name="save_and_close">Uložit a zavřít</string>
+    <string name="saved_successfully">Uloženo do %1$s</string>
+    <string name="error_generic">Chyba: %1$s</string>
+
+    <!-- PDF Viewer & Editor -->
+    <string name="tool_view">Prohlížet</string>
+    <string name="tool_edit_text">Upravit text</string>
+    <string name="tool_add_text">Přidat text</string>
+    <string name="tool_images">Obrázky</string>
+    <string name="tool_draw">Kreslit</string>
+    <string name="tool_highlight">Zvýraznit</string>
+    <string name="tool_pages">Stránky</string>
+    <string name="page_indicator">Strana %1$d z %2$d</string>
+    <string name="zoom_percent">%1$d%%</string>
+    <string name="tap_text_to_edit_hint">Klepněte na libovolný zvýrazněný textový blok pro úpravu nebo přidejte nový text.</string>
+    <string name="tap_page_to_add_text_hint">Klepněte kamkoli na stránku pro vložení nového textového pole.</string>
+    <string name="edit_text_dialog_title">Upravit textový blok</string>
+    <string name="add_text_dialog_title">Přidat textové pole</string>
+    <string name="text_content_label">Text</string>
+    <string name="font_size_label">Velikost písma: %1$d b.</string>
+    <string name="text_color_label">Barva textu</string>
+    <string name="background_fill_label">Pozadí pod textem</string>
+    <string name="bg_none">Průhledné</string>
+    <string name="bg_white">Bílé krytí</string>
+    <string name="bg_cream">Krémové</string>
+    <string name="bold_label">Tučné</string>
+    <string name="italic_label">Kurzíva</string>
+    <string name="remove_edit">Odstranit úpravu</string>
+    <string name="insert_image">Vložit obrázek</string>
+    <string name="images_panel_title">Obrázky v PDF</string>
+    <string name="no_images_in_pdf">Na této stránce nebyly nalezeny vložené obrázky.</string>
+    <string name="save_image_separately">Uložit samostatně</string>
+    <string name="save_all_images">Uložit všechny obrázky (%1$d)</string>
+    <string name="edit_image_in_pdf">Upravit obrázek</string>
+    <string name="replace_image">Nahradit</string>
+    <string name="remove_image">Odstranit</string>
+    <string name="save_as_png">Uložit jako PNG</string>
+    <string name="save_as_jpeg">Uložit jako JPEG</string>
+    <string name="save_as_webp">Uložit jako WebP</string>
+    <string name="stroke_width_label">Tloušťka tahu</string>
+    <string name="clear_page_strokes">Vymazat tahy na straně</string>
+    <string name="page_manager_title">Správa stránek</string>
+    <string name="rotate_left">Otočit o -90°</string>
+    <string name="rotate_right">Otočit o +90°</string>
+    <string name="insert_blank_page">Vložit prázdnou stranu</string>
+    <string name="delete_page">Smazat stranu</string>
+    <string name="move_page_up">Posunout výš</string>
+    <string name="move_page_down">Posunout níž</string>
+    <string name="extract_selected_pages_pdf">Vyjmout vybrané jako samostatné PDF</string>
+    <string name="export_page_as_png">Exportovat stranu jako PNG</string>
+    <string name="extract_text_as_txt">Extrahovat text do .txt</string>
+    <string name="export_as_pdf">Exportovat jako PDF</string>
+    <string name="pdf_password_title">Vyžadováno heslo</string>
+    <string name="pdf_password_hint">Zadejte heslo k PDF</string>
+    <string name="unlock">Odemknout</string>
+    <string name="wrong_password">Nesprávné heslo, zkuste to znovu.</string>
+    <string name="search_in_document_hint">Hledat v dokumentu…</string>
+    <string name="search_matches_count">%1$d shod</string>
+
+    <!-- Image Editor -->
+    <string name="image_crop">Oříznout</string>
+    <string name="image_rotate">Otočit o 90°</string>
+    <string name="image_flip_h">Překlopit vodorovně</string>
+    <string name="image_flip_v">Překlopit svisle</string>
+    <string name="image_adjust">Úpravy</string>
+    <string name="image_brightness">Jas</string>
+    <string name="image_contrast">Kontrast</string>
+    <string name="image_saturation">Sytost</string>
+    <string name="image_reset_adjustments">Obnovit úpravy</string>
+    <string name="crop_full">Plný</string>
+    <string name="crop_square">1:1</string>
+    <string name="crop_4_3">4:3</string>
+    <string name="crop_16_9">16:9</string>
+    <string name="crop_margin_trim">Oříznout okraje</string>
+
+    <!-- Text Editor -->
+    <string name="text_replace_hint">Nahradit čím…</string>
+    <string name="replace_all">Nahradit vše</string>
+    <string name="word_wrap">Zalamování řádků</string>
+    <string name="monospace_font">Neproporcionální písmo</string>
+    <string name="text_stats">%1$d řádků · %2$d znaků</string>
+</resources>

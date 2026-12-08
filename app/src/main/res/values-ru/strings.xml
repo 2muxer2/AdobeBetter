@@ -1,0 +1,285 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">AdobeBetter</string>
+
+    <!-- Navigation & Main Tabs -->
+    <string name="tab_folders">Папки</string>
+    <string name="tab_all_files">Все файлы</string>
+    <string name="tab_favorites">Избранное</string>
+    <string name="tab_settings">Настройки</string>
+
+    <!-- Permissions & Storage -->
+    <string name="storage_permission_title">Рекомендуется полный доступ к памяти</string>
+    <string name="storage_permission_desc">Предоставьте доступ ко всем файлам, чтобы просматривать любые папки телефона, управлять дубликатами и открывать файлы без ограничений.</string>
+    <string name="grant_storage_access">Разрешить доступ</string>
+    <string name="open_file_picker">Выбрать файл</string>
+    <string name="add_folder">Добавить папку</string>
+    <string name="root_internal_storage">Память</string>
+    <string name="root_downloads">Загрузки</string>
+    <string name="root_documents">Документы</string>
+    <string name="root_pictures">Изображения</string>
+    <string name="root_dcim">DCIM</string>
+    <string name="folder_up">Наверх</string>
+    <string name="create_folder">Новая папка</string>
+    <string name="folder_name_hint">Имя папки</string>
+    <string name="create">Создать</string>
+    <string name="refresh">Обновить</string>
+
+    <!-- Browser Controls & Filters -->
+    <string name="search_files_hint">Поиск файлов, папок, тегов…</string>
+    <string name="filter_all">Все</string>
+    <string name="filter_pdf">PDF</string>
+    <string name="filter_images">Картинки</string>
+    <string name="filter_text">Текст</string>
+    <string name="view_grid">Сетка</string>
+    <string name="view_list">Список</string>
+    <string name="sort_by">Сортировка</string>
+    <string name="sort_name_asc">Имя (А → Я)</string>
+    <string name="sort_name_desc">Имя (Я → А)</string>
+    <string name="sort_date_desc">Дата (сначала новые)</string>
+    <string name="sort_date_asc">Дата (сначала старые)</string>
+    <string name="sort_size_desc">Размер (сначала большие)</string>
+    <string name="sort_size_asc">Размер (сначала маленькие)</string>
+    <string name="sort_type_asc">Тип</string>
+
+    <!-- File Browser Empty / Status -->
+    <string name="empty_folder_title">В этой папке нет поддерживаемых файлов</string>
+    <string name="empty_folder_subtitle">Поддерживаются: PDF, JPG, PNG, WebP, TXT, MD, CSV, JSON, XML.</string>
+    <string name="empty_all_files_title">Подходящие файлы не найдены</string>
+    <string name="empty_favorites_title">Пока нет избранных или закреплённых файлов</string>
+    <string name="empty_favorites_subtitle">Нажмите на звёздочку у любого файла или настройте его в Настройках файла.</string>
+    <string name="loading_files">Сканирование памяти…</string>
+    <string name="folder_items_count">%1$d эл.</string>
+    <string name="pdf_pages_count">%1$d стр.</string>
+    <string name="custom_settings_badge">Свои</string>
+    <string name="locked_pdf_label">Защищённый PDF</string>
+
+    <!-- Deduplication -->
+    <string name="hide_duplicates_toggle">Скрывать точные дубликаты</string>
+    <string name="duplicates_hidden_banner">Скрыто точных дубликатов: %1$d</string>
+    <string name="duplicates_found_banner">Найдено групп дубликатов: %1$d</string>
+    <string name="manage_duplicates">Управление дубликатами</string>
+    <string name="duplicate_badge">%1$d×</string>
+    <string name="duplicates_dialog_title">Точные дубликаты файлов</string>
+    <string name="duplicates_dialog_subtitle">Файлы ниже имеют одинаковый SHA-256 и размер. Оставьте рекомендуемый оригинал и удалите лишние копии.</string>
+    <string name="duplicate_original_tag">Рекомендуемый оригинал</string>
+    <string name="delete_copy">Удалить копию</string>
+    <string name="no_duplicates_found">Точные дубликаты не найдены.</string>
+
+    <!-- File Actions Menu -->
+    <string name="action_open_window">Открыть в отдельном окне</string>
+    <string name="action_open_in_app">Открыть</string>
+    <string name="action_file_settings">Настройки файла</string>
+    <string name="action_regenerate_preview">Обновить превью</string>
+    <string name="action_rename">Переименовать</string>
+    <string name="action_duplicate_file">Дублировать файл</string>
+    <string name="action_delete">Удалить</string>
+    <string name="action_share">Поделиться</string>
+    <string name="action_info">Свойства</string>
+    <string name="action_favorite">В избранное</string>
+    <string name="action_unfavorite">Убрать из избранного</string>
+    <string name="rename_dialog_title">Переименовать файл</string>
+    <string name="new_name_hint">Новое имя файла</string>
+    <string name="delete_confirm_title">Удалить файл?</string>
+    <string name="delete_confirm_message">Вы уверены, что хотите безвозвратно удалить «%1$s»?</string>
+    <string name="file_info_title">Свойства файла</string>
+    <string name="file_info_path">Путь</string>
+    <string name="file_info_size">Размер</string>
+    <string name="file_info_modified">Изменён</string>
+    <string name="file_info_type">Тип</string>
+    <string name="file_info_hash">SHA-256</string>
+
+    <!-- Open Windows Switcher -->
+    <string name="open_windows_title">Открытые окна (%1$d)</string>
+    <string name="open_window_page_info">Стр. %1$d/%2$d</string>
+    <string name="unsaved_changes_dot">Не сохранено</string>
+    <string name="close_window">Закрыть окно</string>
+
+    <!-- Per-File Settings Sheet -->
+    <string name="file_settings_title">Настройки файла</string>
+    <string name="display_name_override">Своё отображаемое имя</string>
+    <string name="display_name_override_hint">Оставьте пустым для обычного имени файла</string>
+    <string name="reading_mode_label">Режим чтения</string>
+    <string name="reading_mode_follow_default">По умолчанию</string>
+    <string name="reading_mode_continuous">Непрерывная лента</string>
+    <string name="reading_mode_single_horizontal">По страницам (смахивание)</string>
+    <string name="reading_mode_single_vertical">По страницам (вертикально)</string>
+    <string name="color_filter_label">Цветовой фильтр страниц</string>
+    <string name="color_filter_follow_default">По умолчанию</string>
+    <string name="color_filter_original">Оригинал</string>
+    <string name="color_filter_dark_invert">Тёмная инверсия</string>
+    <string name="color_filter_sepia">Сепия</string>
+    <string name="color_filter_high_contrast">Высокий контраст</string>
+    <string name="zoom_mode_label">Масштаб по умолчанию</string>
+    <string name="zoom_mode_follow_default">По умолчанию</string>
+    <string name="zoom_mode_fit_width">По ширине</string>
+    <string name="zoom_mode_fit_page">Вся страница</string>
+    <string name="zoom_mode_custom">Свой (%1$d%%)</string>
+    <string name="orientation_lock_label">Ориентация экрана</string>
+    <string name="orientation_follow_default">По умолчанию</string>
+    <string name="orientation_auto">Авто</string>
+    <string name="orientation_portrait">Книжная</string>
+    <string name="orientation_landscape">Альбомная</string>
+    <string name="keep_screen_on_label">Не выключать экран</string>
+    <string name="remember_position_label">Запоминать страницу и позицию</string>
+    <string name="page_rotation_label">Доп. поворот страниц</string>
+    <string name="degrees_value">%1$d°</string>
+    <string name="is_favorite_label">Избранное</string>
+    <string name="is_pinned_label">Закрепить сверху</string>
+    <string name="tags_label">Теги</string>
+    <string name="tags_hint">работа, счёт, инструкция…</string>
+    <string name="notes_label">Заметки</string>
+    <string name="notes_hint">Личные заметки к этому файлу…</string>
+    <string name="save_behavior_label">Способ сохранения</string>
+    <string name="save_behavior_follow_default">По умолчанию</string>
+    <string name="save_behavior_ask">Спрашивать каждый раз</string>
+    <string name="save_behavior_copy">Сохранять копию</string>
+    <string name="save_behavior_overwrite">Перезаписывать оригинал</string>
+    <string name="use_global_default">По умолчанию</string>
+    <string name="enabled_override">Вкл.</string>
+    <string name="disabled_override">Выкл.</string>
+    <string name="reset_to_global_defaults">Сбросить</string>
+    <string name="apply_as_global_defaults">Сделать глобальными</string>
+    <string name="settings_saved">Настройки сохранены</string>
+
+    <!-- Global Settings & Language -->
+    <string name="settings_section_language">Язык</string>
+    <string name="language_label">Язык приложения</string>
+    <string name="lang_system">Системный</string>
+    <string name="lang_english">English</string>
+    <string name="lang_czech">Čeština</string>
+    <string name="lang_russian">Русский</string>
+
+    <string name="settings_section_appearance">Внешний вид и браузер</string>
+    <string name="theme_label">Тема</string>
+    <string name="theme_system">Системная</string>
+    <string name="theme_light">Светлая</string>
+    <string name="theme_dark">Тёмная</string>
+    <string name="open_separate_window_default">Всегда открывать файлы в отдельном окне</string>
+    <string name="open_separate_window_desc">Каждый документ открывается как отдельное окно Android (в недавних и разделённом экране).</string>
+
+    <string name="settings_section_reading_defaults">Настройки документов по умолчанию</string>
+    <string name="settings_section_cache">Превью и кэш</string>
+    <string name="thumbnail_cache_size">Кэш превью: %1$s</string>
+    <string name="rebuild_all_previews">Пересоздать все превью</string>
+    <string name="cache_cleared_message">Кэш превью очищен — миниатюры будут надёжно пересозданы.</string>
+
+    <!-- GitHub Updater -->
+    <string name="settings_section_updates">Обновления (GitHub)</string>
+    <string name="current_version_label">Текущая версия: %1$s</string>
+    <string name="github_repo_label">Репозиторий GitHub</string>
+    <string name="github_repo_hint">владелец/репозиторий</string>
+    <string name="check_for_updates">Проверить обновления</string>
+    <string name="checking_updates">Проверка релизов на GitHub…</string>
+    <string name="update_available_title">Доступно обновление: %1$s</string>
+    <string name="update_release_notes">Список изменений</string>
+    <string name="update_no_apk_found">На GitHub найдена новая версия (%1$s), но к релизу не прикреплён APK.</string>
+    <string name="download_update">Скачать обновление (%1$s)</string>
+    <string name="download_update_generic">Скачать обновление</string>
+    <string name="downloading_update">Загрузка APK… %1$d%%</string>
+    <string name="install_update">Установить обновление</string>
+    <string name="install_permission_needed">Разрешите установку приложений из AdobeBetter в настройках Android, затем снова нажмите Установить.</string>
+    <string name="open_install_settings">Разрешить установку</string>
+    <string name="up_to_date_message">У вас установлена последняя версия (%1$s).</string>
+    <string name="no_releases_yet_message">Для %1$s на GitHub ещё не опубликовано ни одного релиза.</string>
+    <string name="update_error_message">Ошибка проверки обновлений: %1$s</string>
+    <string name="last_checked_label">Последняя проверка: %1$s</string>
+    <string name="never_checked">Никогда</string>
+    <string name="open_on_github">Открыть на GitHub</string>
+
+    <!-- Document Window & Common Actions -->
+    <string name="cancel">Отмена</string>
+    <string name="save">Сохранить</string>
+    <string name="save_copy">Сохранить как копию</string>
+    <string name="overwrite_original">Перезаписать оригинал</string>
+    <string name="apply">Применить</string>
+    <string name="close">Закрыть</string>
+    <string name="undo">Отменить</string>
+    <string name="redo">Повторить</string>
+    <string name="search">Поиск</string>
+    <string name="export_menu">Сохранить и экспортировать</string>
+    <string name="unsaved_changes_title">Несохранённые изменения</string>
+    <string name="unsaved_changes_message">В файле «%1$s» есть несохранённые правки. Что сделать?</string>
+    <string name="discard_changes">Не сохранять</string>
+    <string name="save_and_close">Сохранить и закрыть</string>
+    <string name="saved_successfully">Сохранено в %1$s</string>
+    <string name="error_generic">Ошибка: %1$s</string>
+
+    <!-- PDF Viewer & Editor -->
+    <string name="tool_view">Просмотр</string>
+    <string name="tool_edit_text">Изм. текст</string>
+    <string name="tool_add_text">Доб. текст</string>
+    <string name="tool_images">Картинки</string>
+    <string name="tool_draw">Рисовать</string>
+    <string name="tool_highlight">Маркер</string>
+    <string name="tool_pages">Страницы</string>
+    <string name="page_indicator">Стр. %1$d из %2$d</string>
+    <string name="zoom_percent">%1$d%%</string>
+    <string name="tap_text_to_edit_hint">Нажмите на подсвеченный текстовый блок для правки или добавьте новый текст.</string>
+    <string name="tap_page_to_add_text_hint">Нажмите в любое место страницы, чтобы добавить текстовый блок.</string>
+    <string name="edit_text_dialog_title">Редактировать текстовый блок</string>
+    <string name="add_text_dialog_title">Добавить текстовый блок</string>
+    <string name="text_content_label">Текст</string>
+    <string name="font_size_label">Размер шрифта: %1$d пт</string>
+    <string name="text_color_label">Цвет текста</string>
+    <string name="background_fill_label">Фон под текстом</string>
+    <string name="bg_none">Прозрачный</string>
+    <string name="bg_white">Белая подложка</string>
+    <string name="bg_cream">Кремовый</string>
+    <string name="bold_label">Жирный</string>
+    <string name="italic_label">Курсив</string>
+    <string name="remove_edit">Удалить правку</string>
+    <string name="insert_image">Вставить картинку</string>
+    <string name="images_panel_title">Картинки в PDF</string>
+    <string name="no_images_in_pdf">На этой странице встроенные изображения не найдены.</string>
+    <string name="save_image_separately">Сохранить отдельно</string>
+    <string name="save_all_images">Сохранить все (%1$d)</string>
+    <string name="edit_image_in_pdf">Изм. картинку</string>
+    <string name="replace_image">Заменить</string>
+    <string name="remove_image">Удалить</string>
+    <string name="save_as_png">Сохранить как PNG</string>
+    <string name="save_as_jpeg">Сохранить как JPEG</string>
+    <string name="save_as_webp">Сохранить как WebP</string>
+    <string name="stroke_width_label">Толщина линии</string>
+    <string name="clear_page_strokes">Очистить штрихи на странице</string>
+    <string name="page_manager_title">Управление страницами</string>
+    <string name="rotate_left">Повернуть -90°</string>
+    <string name="rotate_right">Повернуть +90°</string>
+    <string name="insert_blank_page">Вставить пустую страницу</string>
+    <string name="delete_page">Удалить страницу</string>
+    <string name="move_page_up">Выше</string>
+    <string name="move_page_down">Ниже</string>
+    <string name="extract_selected_pages_pdf">Извлечь выбранные в отдельный PDF</string>
+    <string name="export_page_as_png">Экспортировать страницу как PNG</string>
+    <string name="extract_text_as_txt">Извлечь текст в .txt</string>
+    <string name="export_as_pdf">Экспортировать в PDF</string>
+    <string name="pdf_password_title">Требуется пароль</string>
+    <string name="pdf_password_hint">Введите пароль PDF</string>
+    <string name="unlock">Открыть</string>
+    <string name="wrong_password">Неверный пароль, попробуйте ещё раз.</string>
+    <string name="search_in_document_hint">Поиск по документу…</string>
+    <string name="search_matches_count">Совпадений: %1$d</string>
+
+    <!-- Image Editor -->
+    <string name="image_crop">Обрезка</string>
+    <string name="image_rotate">Поворот 90°</string>
+    <string name="image_flip_h">Отразить гор.</string>
+    <string name="image_flip_v">Отразить верт.</string>
+    <string name="image_adjust">Коррекция</string>
+    <string name="image_brightness">Яркость</string>
+    <string name="image_contrast">Контраст</string>
+    <string name="image_saturation">Насыщенность</string>
+    <string name="image_reset_adjustments">Сбросить коррекцию</string>
+    <string name="crop_full">Весь</string>
+    <string name="crop_square">1:1</string>
+    <string name="crop_4_3">4:3</string>
+    <string name="crop_16_9">16:9</string>
+    <string name="crop_margin_trim">Обрезать поля</string>
+
+    <!-- Text Editor -->
+    <string name="text_replace_hint">Заменить на…</string>
+    <string name="replace_all">Заменить все</string>
+    <string name="word_wrap">Перенос строк</string>
+    <string name="monospace_font">Моноширинный шрифт</string>
+    <string name="text_stats">%1$d строк · %2$d симв.</string>
+</resources>

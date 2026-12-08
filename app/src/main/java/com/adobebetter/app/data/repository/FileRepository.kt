@@ -1,10 +1,14 @@
 package com.adobebetter.app.data.repository
 
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.os.storage.StorageManager
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.documentfile.provider.DocumentFile
 import com.adobebetter.app.data.db.BookmarkedFolderDao
@@ -46,9 +50,57 @@ class FileRepository(
         return FileDeduplicator.canonicalizePath(raw)
     }
 
+    fun getAllMountedStorageRoots(): List<StorageRootShortcut> {
+        val primary = getPrimaryStoragePath()
+        val roots = LinkedHashMap<String, StorageRootShortcut>()
+        roots[primary] = StorageRootShortcut("storage", primary, isSafUri = false)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val sm = context.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+                sm?.storageVolumes?.forEachIndexed { idx, vol ->
+                    val dir = vol.directory ?: return@forEachIndexed
+                    val canonical = resolveCanonicalPath(dir)
+                    if (!roots.containsKey(canonical) && dir.exists() && dir.canRead()) {
+                        val desc = runCatching { vol.getDescription(context) }.getOrNull()
+                        roots[canonical] = StorageRootShortcut(
+                            id = "sd_card_$idx",
+                            pathOrUri = canonical,
+                            isSafUri = false,
+                            customLabel = desc?.takeIf { it.isNotBlank() }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Fallback & complementary discovery via app-specific external directories (works API 26+)
+        runCatching {
+            context.getExternalFilesDirs(null)?.forEachIndexed { idx, extDir ->
+                val rawPath = extDir?.absolutePath ?: return@forEachIndexed
+                val rootPath = rawPath.substringBefore("/Android/data", "")
+                if (rootPath.isNotBlank()) {
+                    val rootFile = File(rootPath)
+                    if (rootFile.exists() && rootFile.canRead()) {
+                        val canonical = resolveCanonicalPath(rootFile)
+                        if (!roots.containsKey(canonical)) {
+                            roots[canonical] = StorageRootShortcut(
+                                id = "sd_card_ext_$idx",
+                                pathOrUri = canonical,
+                                isSafUri = false
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        return roots.values.toList()
+    }
+
     fun getBuiltInRoots(): List<StorageRootShortcut> {
         val primary = getPrimaryStoragePath()
-        val candidates = listOf(
+        val list = mutableListOf(
             StorageRootShortcut("storage", primary, isSafUri = false),
             StorageRootShortcut(
                 "downloads",
@@ -78,10 +130,16 @@ class FileRepository(
                 ),
                 isSafUri = false
             )
-        )
-        return candidates.filterIndexed { index, shortcut ->
+        ).filterIndexed { index, shortcut ->
             index == 0 || File(shortcut.pathOrUri).exists()
+        }.toMutableList()
+
+        getAllMountedStorageRoots().forEach { root ->
+            if (root.pathOrUri != primary && list.none { it.pathOrUri == root.pathOrUri }) {
+                list.add(root)
+            }
         }
+        return list
     }
 
     suspend fun listDirectory(
@@ -94,14 +152,16 @@ class FileRepository(
         if (!dir.exists() || !dir.isDirectory || !dir.canRead()) {
             return@withContext emptyList()
         }
-        val children = dir.listFiles() ?: return@withContext emptyList()
+        val children = runCatching { dir.listFiles() }.getOrNull() ?: return@withContext emptyList()
         val mapped = children.mapNotNull { child ->
             if (child.name.startsWith(".")) return@mapNotNull null
             if (child.isDirectory) {
                 val childCanonical = resolveCanonicalPath(child)
-                val visibleCount = child.listFiles()?.count {
-                    !it.name.startsWith(".") && (it.isDirectory || DocumentType.isSupported(it.name))
-                } ?: 0
+                val visibleCount = runCatching {
+                    child.listFiles()?.count {
+                        !it.name.startsWith(".") && (it.isDirectory || DocumentType.isSupported(it.name))
+                    }
+                }.getOrNull() ?: 0
                 DocumentFileItem(
                     canonicalPath = childCanonical,
                     uriString = Uri.fromFile(File(childCanonical)).toString(),
@@ -130,47 +190,107 @@ class FileRepository(
     ): List<DocumentFileItem> = withContext(Dispatchers.IO) {
         val uri = Uri.parse(treeUriString)
         val docDir = DocumentFile.fromTreeUri(context, uri) ?: return@withContext emptyList()
-        val files = docDir.listFiles()
+        val files = runCatching { docDir.listFiles() }.getOrNull() ?: return@withContext emptyList()
         files.mapNotNull { doc ->
-            val name = doc.name ?: return@mapNotNull null
-            if (name.startsWith(".")) return@mapNotNull null
-            val docUri = doc.uri.toString()
-            if (doc.isDirectory) {
-                DocumentFileItem(
-                    canonicalPath = docUri,
-                    uriString = docUri,
-                    name = name,
-                    displayName = name,
-                    parentPath = treeUriString,
-                    isDirectory = true,
-                    type = DocumentType.UNKNOWN,
-                    sizeBytes = 0L,
-                    lastModified = doc.lastModified(),
-                    childCount = 0,
-                    isSafUri = true
-                )
-            } else {
-                val type = DocumentType.fromMimeType(doc.type, name)
-                if (type == DocumentType.UNKNOWN) return@mapNotNull null
-                val entity = settingsMap[docUri]
-                val effective = EffectiveFileSettings.resolve(globalSettings, entity)
-                DocumentFileItem(
-                    canonicalPath = docUri,
-                    uriString = docUri,
-                    name = name,
-                    displayName = effective.displayNameOverride ?: name,
-                    parentPath = treeUriString,
-                    isDirectory = false,
-                    type = type,
-                    sizeBytes = doc.length(),
-                    lastModified = doc.lastModified(),
-                    hasCustomSettings = effective.hasCustomOverrides,
-                    isFavorite = effective.isFavorite,
-                    isPinned = effective.isPinned,
-                    tags = effective.tags,
-                    isSafUri = true
+            documentFileToItem(doc, treeUriString, settingsMap, globalSettings)
+        }
+    }
+
+    suspend fun discoverAllSupportedFiles(
+        settingsMap: Map<String, FileSettingsEntity>,
+        globalSettings: GlobalSettings
+    ): List<DocumentFileItem> = withContext(Dispatchers.IO) {
+        val collectedLocalFiles = LinkedHashMap<String, File>()
+        val visitedDirs = HashSet<String>()
+
+        fun walk(dir: File, depth: Int) {
+            if (depth > 25) return
+            val canonicalDir = resolveCanonicalPath(dir)
+            if (!visitedDirs.add(canonicalDir)) return
+            val name = dir.name
+            if (name.startsWith(".") || isIgnoredSystemDir(canonicalDir)) return
+            val children = runCatching { dir.listFiles() }.getOrNull() ?: return
+            for (child in children) {
+                if (child.name.startsWith(".")) continue
+                if (child.isDirectory) {
+                    walk(child, depth + 1)
+                } else if (child.isFile && DocumentType.isSupported(child.name)) {
+                    val canonicalFile = resolveCanonicalPath(child)
+                    if (!collectedLocalFiles.containsKey(canonicalFile)) {
+                        collectedLocalFiles[canonicalFile] = File(canonicalFile)
+                    }
+                }
+            }
+        }
+
+        // 1. Walk all mounted storage roots (internal storage + SD cards)
+        for (root in getAllMountedStorageRoots()) {
+            val dir = File(root.pathOrUri)
+            if (dir.exists() && dir.isDirectory && dir.canRead()) {
+                walk(dir, 0)
+            }
+        }
+        getBuiltInRoots().forEach { shortcut ->
+            if (!shortcut.isSafUri) {
+                val dir = File(shortcut.pathOrUri)
+                if (dir.exists() && dir.isDirectory && dir.canRead()) {
+                    walk(dir, 0)
+                }
+            }
+        }
+
+        // 2. Query Android MediaStore (catches files indexed by OS and files accessible when scoped storage applies)
+        val mediaStoreContentItems = queryMediaStoreFiles(
+            collectedLocalFiles = collectedLocalFiles,
+            settingsMap = settingsMap,
+            globalSettings = globalSettings
+        )
+
+        val localFileItems = collectedLocalFiles.values.map { file ->
+            toFileItem(
+                file = file,
+                parentPath = FileDeduplicator.canonicalizePath(file.parent.orEmpty()),
+                settingsMap = settingsMap,
+                globalSettings = globalSettings
+            )
+        }
+
+        // 3. Walk SAF bookmarked folders recursively
+        val safItems = mutableListOf<DocumentFileItem>()
+        for (bookmark in bookmarkedFolderDao.getAll()) {
+            if (bookmark.isSafUri) {
+                val docDir = DocumentFile.fromTreeUri(context, Uri.parse(bookmark.uriOrPath))
+                if (docDir != null) {
+                    walkSafDirectoryRecursive(
+                        dir = docDir,
+                        parentKey = bookmark.uriOrPath,
+                        depth = 0,
+                        maxDepth = 10,
+                        settingsMap = settingsMap,
+                        globalSettings = globalSettings,
+                        out = safItems
+                    )
+                }
+            }
+        }
+
+        val combined = localFileItems + mediaStoreContentItems + safItems
+        FileDeduplicator.deduplicateByCanonicalPath(combined) { it.stableKey }
+    }
+
+    suspend fun analyzeDuplicates(items: List<DocumentFileItem>): DuplicateAnalysis = withContext(Dispatchers.IO) {
+        val fingerprints = items
+            .filter { !it.isDirectory && !it.isSafUri && it.canonicalPath.startsWith("/") }
+            .map {
+                FileFingerprintEntry(
+                    canonicalPath = it.canonicalPath,
+                    name = it.name,
+                    sizeBytes = it.sizeBytes,
+                    lastModified = it.lastModified
                 )
             }
+        FileDeduplicator.findContentDuplicates(fingerprints) { entry ->
+            getOrComputeSha256(entry)
         }
     }
 
@@ -178,82 +298,189 @@ class FileRepository(
         settingsMap: Map<String, FileSettingsEntity>,
         globalSettings: GlobalSettings
     ): ScanFilesResult = withContext(Dispatchers.IO) {
-        val roots = linkedSetOf<String>()
-        roots.add(getPrimaryStoragePath())
-        getBuiltInRoots().forEach { if (!it.isSafUri) roots.add(it.pathOrUri) }
+        val discovered = discoverAllSupportedFiles(settingsMap, globalSettings)
+        val duplicateAnalysis = analyzeDuplicates(discovered)
+        val decorated = discovered.map { item ->
+            val hash = duplicateAnalysis.hashByPath[item.canonicalPath]
+            val groupSize = duplicateAnalysis.groupSizeByPath[item.canonicalPath] ?: 1
+            val hidden = item.canonicalPath in duplicateAnalysis.hiddenPaths
+            item.copy(
+                contentHash = hash ?: item.contentHash,
+                duplicateGroupSize = groupSize,
+                isDuplicateHidden = hidden
+            )
+        }
+        ScanFilesResult(items = decorated, duplicateAnalysis = duplicateAnalysis)
+    }
 
-        val collectedFiles = LinkedHashMap<String, File>()
-        val visitedDirs = HashSet<String>()
+    private fun queryMediaStoreFiles(
+        collectedLocalFiles: LinkedHashMap<String, File>,
+        settingsMap: Map<String, FileSettingsEntity>,
+        globalSettings: GlobalSettings
+    ): List<DocumentFileItem> {
+        val fallbackContentItems = mutableListOf<DocumentFileItem>()
+        val uris = listOf(
+            MediaStore.Files.getContentUri("external"),
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        )
 
-        fun walk(dir: File, depth: Int) {
-            if (depth > 10) return
-            val canonicalDir = resolveCanonicalPath(dir)
-            if (!visitedDirs.add(canonicalDir)) return
-            val name = dir.name
-            if (name.startsWith(".") || isIgnoredSystemDir(canonicalDir)) return
-            val children = dir.listFiles() ?: return
-            for (child in children) {
-                if (child.name.startsWith(".")) continue
-                if (child.isDirectory) {
-                    walk(child, depth + 1)
-                } else if (child.isFile && DocumentType.isSupported(child.name)) {
-                    val canonicalFile = resolveCanonicalPath(child)
-                    if (!collectedFiles.containsKey(canonicalFile)) {
-                        collectedFiles[canonicalFile] = File(canonicalFile)
+        @Suppress("DEPRECATION")
+        val dataColName = MediaStore.MediaColumns.DATA
+        val projection = arrayOf(
+            MediaStore.MediaColumns._ID,
+            dataColName,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_MODIFIED,
+            MediaStore.MediaColumns.MIME_TYPE
+        )
+
+        val seenUris = HashSet<String>()
+
+        for (tableUri in uris) {
+            runCatching {
+                context.contentResolver.query(tableUri, projection, null, null, null)?.use { cursor ->
+                    val idCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                    val dataCol = cursor.getColumnIndex(dataColName)
+                    val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                    val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                    val dateCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                    val mimeCol = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+
+                    while (cursor.moveToNext()) {
+                        val id = if (idCol >= 0) cursor.getLong(idCol) else continue
+                        val rawPath = if (dataCol >= 0) cursor.getString(dataCol) else null
+                        val dispName = if (nameCol >= 0) cursor.getString(nameCol) else null
+                        val mime = if (mimeCol >= 0) cursor.getString(mimeCol) else null
+                        val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
+                        val modifiedSec = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
+
+                        val fileName = dispName
+                            ?: rawPath?.substringAfterLast('/')
+                            ?: continue
+
+                        if (fileName.startsWith(".")) continue
+                        val docType = DocumentType.fromMimeType(mime, fileName)
+                        if (docType == DocumentType.UNKNOWN) continue
+
+                        if (!rawPath.isNullOrBlank()) {
+                            val file = File(rawPath)
+                            val canonicalPath = resolveCanonicalPath(file)
+                            if (isIgnoredSystemDir(canonicalPath)) continue
+                            if (file.exists() && file.isFile && file.canRead()) {
+                                if (!collectedLocalFiles.containsKey(canonicalPath)) {
+                                    collectedLocalFiles[canonicalPath] = File(canonicalPath)
+                                }
+                                continue
+                            }
+                        }
+
+                        // Fallback to MediaStore content URI when direct File access is restricted
+                        val contentUri = ContentUris.withAppendedId(tableUri, id).toString()
+                        if (!seenUris.add(contentUri)) continue
+                        val entity = settingsMap[contentUri]
+                        val effective = EffectiveFileSettings.resolve(globalSettings, entity)
+                        fallbackContentItems.add(
+                            DocumentFileItem(
+                                canonicalPath = contentUri,
+                                uriString = contentUri,
+                                name = fileName,
+                                displayName = effective.displayNameOverride ?: fileName,
+                                parentPath = rawPath?.substringBeforeLast('/', "") ?: "",
+                                isDirectory = false,
+                                type = docType,
+                                sizeBytes = size,
+                                lastModified = if (modifiedSec > 0L) modifiedSec * 1000L else 0L,
+                                hasCustomSettings = effective.hasCustomOverrides,
+                                isFavorite = effective.isFavorite,
+                                isPinned = effective.isPinned,
+                                tags = effective.tags,
+                                isSafUri = true
+                            )
+                        )
                     }
                 }
             }
         }
 
-        for (root in roots) {
-            val dir = File(root)
-            if (dir.exists() && dir.isDirectory && dir.canRead()) {
-                walk(dir, 0)
+        return fallbackContentItems
+    }
+
+    private fun walkSafDirectoryRecursive(
+        dir: DocumentFile,
+        parentKey: String,
+        depth: Int,
+        maxDepth: Int,
+        settingsMap: Map<String, FileSettingsEntity>,
+        globalSettings: GlobalSettings,
+        out: MutableList<DocumentFileItem>
+    ) {
+        if (depth > maxDepth) return
+        val children = runCatching { dir.listFiles() }.getOrNull() ?: return
+        for (child in children) {
+            val name = child.name ?: continue
+            if (name.startsWith(".")) continue
+            if (child.isDirectory) {
+                walkSafDirectoryRecursive(
+                    dir = child,
+                    parentKey = child.uri.toString(),
+                    depth = depth + 1,
+                    maxDepth = maxDepth,
+                    settingsMap = settingsMap,
+                    globalSettings = globalSettings,
+                    out = out
+                )
+            } else {
+                documentFileToItem(child, parentKey, settingsMap, globalSettings)?.let { out.add(it) }
             }
         }
+    }
 
-        // Also include SAF bookmarked folders
-        val safItems = mutableListOf<DocumentFileItem>()
-        for (bookmark in bookmarkedFolderDao.getAll()) {
-            if (bookmark.isSafUri) {
-                safItems += listSafDirectory(bookmark.uriOrPath, settingsMap, globalSettings)
-                    .filter { !it.isDirectory }
-            }
-        }
-
-        val fingerprints = collectedFiles.values.map { file ->
-            FileFingerprintEntry(
-                canonicalPath = file.absolutePath,
-                name = file.name,
-                sizeBytes = file.length(),
-                lastModified = file.lastModified()
+    private fun documentFileToItem(
+        doc: DocumentFile,
+        parentKey: String,
+        settingsMap: Map<String, FileSettingsEntity>,
+        globalSettings: GlobalSettings
+    ): DocumentFileItem? {
+        val name = doc.name ?: return null
+        if (name.startsWith(".")) return null
+        val docUri = doc.uri.toString()
+        return if (doc.isDirectory) {
+            DocumentFileItem(
+                canonicalPath = docUri,
+                uriString = docUri,
+                name = name,
+                displayName = name,
+                parentPath = parentKey,
+                isDirectory = true,
+                type = DocumentType.UNKNOWN,
+                sizeBytes = 0L,
+                lastModified = doc.lastModified(),
+                childCount = 0,
+                isSafUri = true
+            )
+        } else {
+            val type = DocumentType.fromMimeType(doc.type, name)
+            if (type == DocumentType.UNKNOWN) return null
+            val entity = settingsMap[docUri]
+            val effective = EffectiveFileSettings.resolve(globalSettings, entity)
+            DocumentFileItem(
+                canonicalPath = docUri,
+                uriString = docUri,
+                name = name,
+                displayName = effective.displayNameOverride ?: name,
+                parentPath = parentKey,
+                isDirectory = false,
+                type = type,
+                sizeBytes = doc.length(),
+                lastModified = doc.lastModified(),
+                hasCustomSettings = effective.hasCustomOverrides,
+                isFavorite = effective.isFavorite,
+                isPinned = effective.isPinned,
+                tags = effective.tags,
+                isSafUri = true
             )
         }
-
-        val duplicateAnalysis = FileDeduplicator.findContentDuplicates(fingerprints) { entry ->
-            getOrComputeSha256(entry)
-        }
-
-        val fileItems = collectedFiles.values.map { file ->
-            val path = file.absolutePath
-            val baseItem = toFileItem(
-                file = file,
-                parentPath = FileDeduplicator.canonicalizePath(file.parent.orEmpty()),
-                settingsMap = settingsMap,
-                globalSettings = globalSettings
-            )
-            val hash = duplicateAnalysis.hashByPath[path]
-            val groupSize = duplicateAnalysis.groupSizeByPath[path] ?: 1
-            val hidden = path in duplicateAnalysis.hiddenPaths
-            baseItem.copy(
-                contentHash = hash,
-                duplicateGroupSize = groupSize,
-                isDuplicateHidden = hidden
-            )
-        }
-
-        val allItems = FileDeduplicator.deduplicateByCanonicalPath(fileItems + safItems) { it.canonicalPath }
-        ScanFilesResult(items = allItems, duplicateAnalysis = duplicateAnalysis)
     }
 
     suspend fun getOrComputeSha256(entry: FileFingerprintEntry): String? {
@@ -274,6 +501,24 @@ class FileRepository(
             )
         )
         return computed
+    }
+
+    suspend fun deleteFilesByPaths(paths: List<String>): Int = withContext(Dispatchers.IO) {
+        var deletedCount = 0
+        val deletedPaths = mutableListOf<String>()
+        for (raw in paths) {
+            val canonical = FileDeduplicator.canonicalizePath(raw)
+            val file = File(canonical)
+            if (file.exists() && file.isFile && file.delete()) {
+                hashCacheDao.deleteByPath(canonical)
+                deletedPaths.add(canonical)
+                deletedCount++
+            }
+        }
+        if (deletedPaths.isNotEmpty()) {
+            MediaScannerConnection.scanFile(context, deletedPaths.toTypedArray(), null, null)
+        }
+        deletedCount
     }
 
     suspend fun resolveItemFromUri(
@@ -393,6 +638,7 @@ class FileRepository(
                     if (!target.delete()) error("Could not delete file")
                 }
                 hashCacheDao.deleteByPath(item.canonicalPath)
+                MediaScannerConnection.scanFile(context, arrayOf(item.canonicalPath), null, null)
             }
         }
     }

@@ -31,6 +31,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +39,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.core.content.FileProvider
@@ -45,6 +47,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.adobebetter.app.BuildConfig
 import com.adobebetter.app.R
 import com.adobebetter.app.data.model.DocumentFileItem
+import com.adobebetter.app.data.repository.DuplicateGroup
 import com.adobebetter.app.ui.document.OpenWindowsBar
 import com.adobebetter.app.ui.theme.AdobeBetterTheme
 import com.adobebetter.app.windows.OpenWindowsRegistry
@@ -67,10 +70,12 @@ class MainActivity : AppCompatActivity() {
             val favoriteItems by viewModel.favoriteItems.collectAsStateWithLifecycle()
             val currentFolderPath by viewModel.currentFolderPath.collectAsStateWithLifecycle()
             val currentFolderIsSaf by viewModel.currentFolderIsSaf.collectAsStateWithLifecycle()
+            val builtInRoots by viewModel.builtInRoots.collectAsStateWithLifecycle()
             val bookmarkedFolders by viewModel.bookmarkedFolders.collectAsStateWithLifecycle()
             val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
-            val typeFilter by viewModel.typeFilter.collectAsStateWithLifecycle()
+            val fileFilterState by viewModel.fileFilterState.collectAsStateWithLifecycle()
             val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
+            val isCheckingDuplicates by viewModel.isCheckingDuplicates.collectAsStateWithLifecycle()
             val hasAllFilesAccess by viewModel.hasAllFilesAccess.collectAsStateWithLifecycle()
             val duplicateAnalysis by viewModel.duplicateAnalysis.collectAsStateWithLifecycle()
             val cacheSizeBytes by viewModel.cacheSizeBytes.collectAsStateWithLifecycle()
@@ -80,8 +85,12 @@ class MainActivity : AppCompatActivity() {
 
             var fileSettingsTarget by remember { mutableStateOf<DocumentFileItem?>(null) }
             var showDuplicatesDialog by remember { mutableStateOf(false) }
+            var showFilterSheet by remember { mutableStateOf(false) }
+            var fileDuplicateTarget by remember { mutableStateOf<Pair<DocumentFileItem, DuplicateGroup>?>(null) }
             val snackbarHostState = remember { SnackbarHostState() }
             val scope = rememberCoroutineScope()
+
+            val topAppBarScrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
 
             val safFileLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.OpenDocument()
@@ -117,6 +126,7 @@ class MainActivity : AppCompatActivity() {
             val legacyPermissionLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestMultiplePermissions()
             ) {
+                viewModel.refreshPermissionState()
                 viewModel.refreshAll()
             }
 
@@ -138,9 +148,13 @@ class MainActivity : AppCompatActivity() {
 
             AdobeBetterTheme(themeMode = globalSettings.themeMode) {
                 Scaffold(
+                    modifier = if (selectedTab != MainTab.SETTINGS) {
+                        Modifier.nestedScroll(topAppBarScrollBehavior.nestedScrollConnection)
+                    } else Modifier,
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     topBar = {
                         TopAppBar(
+                            scrollBehavior = if (selectedTab != MainTab.SETTINGS) topAppBarScrollBehavior else null,
                             title = {
                                 Text(
                                     text = stringResource(R.string.app_name),
@@ -221,17 +235,21 @@ class MainActivity : AppCompatActivity() {
                                 items = activeItems,
                                 currentFolderPath = currentFolderPath,
                                 currentFolderIsSaf = currentFolderIsSaf,
-                                builtInRoots = viewModel.builtInRoots,
+                                builtInRoots = builtInRoots,
                                 bookmarkedFolders = bookmarkedFolders,
                                 globalSettings = globalSettings,
                                 searchQuery = searchQuery,
-                                typeFilter = typeFilter,
+                                fileFilterState = fileFilterState,
                                 isLoading = isLoading,
+                                isCheckingDuplicates = isCheckingDuplicates,
                                 hasAllFilesAccess = hasAllFilesAccess,
                                 duplicateAnalysis = duplicateAnalysis,
                                 thumbnailEngine = viewModel.thumbnailEngine,
                                 onSearchChange = viewModel::setSearchQuery,
                                 onTypeFilterChange = viewModel::setTypeFilter,
+                                onUpdateFileFilter = viewModel::updateFileFilter,
+                                onClearExtraFilters = viewModel::clearExtraFilters,
+                                onOpenFilterSheet = { showFilterSheet = true },
                                 onSortChange = viewModel::updateSortOrder,
                                 onToggleViewMode = viewModel::toggleBrowserViewMode,
                                 onToggleHideDuplicates = viewModel::toggleHideDuplicates,
@@ -287,7 +305,15 @@ class MainActivity : AppCompatActivity() {
                                 onRenameItem = viewModel::renameItem,
                                 onDuplicateItem = viewModel::duplicateItem,
                                 onShareItem = { item -> shareItem(item) },
-                                onDeleteItem = viewModel::deleteItem
+                                onDeleteItem = viewModel::deleteItem,
+                                onDeleteItemDuplicates = { item ->
+                                    val group = viewModel.getDuplicateGroupForItem(item)
+                                    if (group != null) {
+                                        fileDuplicateTarget = item to group
+                                    } else {
+                                        showDuplicatesDialog = true
+                                    }
+                                }
                             )
                         }
                     }
@@ -303,11 +329,29 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
 
+                if (showFilterSheet) {
+                    FileFilterSheet(
+                        currentState = fileFilterState,
+                        onApply = { updated -> viewModel.updateFileFilter { updated } },
+                        onClear = viewModel::clearAllFilters,
+                        onDismiss = { showFilterSheet = false }
+                    )
+                }
+
                 if (showDuplicatesDialog) {
                     DuplicatesDialog(
                         analysis = duplicateAnalysis,
                         onDeleteCopy = viewModel::deletePathFromDuplicateManager,
                         onDismiss = { showDuplicatesDialog = false }
+                    )
+                }
+
+                fileDuplicateTarget?.let { (item, group) ->
+                    FileDuplicateDeleteDialog(
+                        targetItem = item,
+                        group = group,
+                        onDeletePaths = viewModel::deleteDuplicatePaths,
+                        onDismiss = { fileDuplicateTarget = null }
                     )
                 }
 

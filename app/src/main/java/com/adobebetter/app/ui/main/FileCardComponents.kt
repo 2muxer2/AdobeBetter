@@ -18,15 +18,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
@@ -82,7 +83,8 @@ fun FileGridCard(
     onDuplicate: () -> Unit,
     onShare: () -> Unit,
     onInfo: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onDeleteDuplicates: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -240,7 +242,8 @@ fun FileGridCard(
                             onDuplicate = onDuplicate,
                             onShare = onShare,
                             onInfo = onInfo,
-                            onDelete = onDelete
+                            onDelete = onDelete,
+                            onDeleteDuplicates = onDeleteDuplicates
                         )
                     }
                 }
@@ -262,7 +265,8 @@ fun FileListRow(
     onDuplicate: () -> Unit,
     onShare: () -> Unit,
     onInfo: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onDeleteDuplicates: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -382,7 +386,8 @@ fun FileListRow(
                         onDuplicate = onDuplicate,
                         onShare = onShare,
                         onInfo = onInfo,
-                        onDelete = onDelete
+                        onDelete = onDelete,
+                        onDeleteDuplicates = onDeleteDuplicates
                     )
                 }
             }
@@ -456,12 +461,13 @@ private fun FileActionsDropdown(
     onDuplicate: () -> Unit,
     onShare: () -> Unit,
     onInfo: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onDeleteDuplicates: () -> Unit
 ) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         DropdownMenuItem(
             text = { Text(stringResource(R.string.action_open_window)) },
-            leadingIcon = { Icon(Icons.Default.OpenInNew, null) },
+            leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, null) },
             onClick = { onDismiss(); onOpenSeparateWindow() }
         )
         DropdownMenuItem(
@@ -469,6 +475,21 @@ private fun FileActionsDropdown(
             leadingIcon = { Icon(Icons.Default.Settings, null) },
             onClick = { onDismiss(); onOpenSettings() }
         )
+        if (item.duplicateGroupSize > 1) {
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = stringResource(R.string.action_delete_duplicates, item.duplicateGroupSize - 1),
+                        color = MaterialTheme.colorScheme.error,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                },
+                leadingIcon = {
+                    Icon(Icons.Default.DeleteSweep, null, tint = MaterialTheme.colorScheme.error)
+                },
+                onClick = { onDismiss(); onDeleteDuplicates() }
+            )
+        }
         DropdownMenuItem(
             text = { Text(stringResource(R.string.action_regenerate_preview)) },
             leadingIcon = { Icon(Icons.Default.Refresh, null) },

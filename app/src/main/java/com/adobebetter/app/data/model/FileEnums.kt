@@ -9,8 +9,8 @@ enum class DocumentType {
     UNKNOWN;
 
     companion object {
-        private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "bmp", "gif")
-        private val TEXT_EXTENSIONS = setOf("txt", "md", "log", "csv", "json", "xml")
+        private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "bmp", "gif", "heic", "heif", "jfif")
+        private val TEXT_EXTENSIONS = setOf("txt", "md", "markdown", "log", "csv", "json", "xml", "rtf", "html", "htm", "ini", "cfg", "yaml", "yml")
 
         fun fromFileName(name: String): DocumentType {
             val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)

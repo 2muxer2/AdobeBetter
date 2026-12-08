@@ -1,9 +1,12 @@
 package com.adobebetter.app.ui.main
 
+import android.Manifest
 import android.app.Application
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.adobebetter.app.AdobeBetterApp
@@ -13,17 +16,24 @@ import com.adobebetter.app.data.db.FileSettingsEntity
 import com.adobebetter.app.data.model.AppLanguage
 import com.adobebetter.app.data.model.AppThemeMode
 import com.adobebetter.app.data.model.BrowserViewMode
+import com.adobebetter.app.data.model.DateFilter
 import com.adobebetter.app.data.model.DocumentFileItem
-import com.adobebetter.app.data.model.DocumentType
+import com.adobebetter.app.data.model.EffectiveFileSettings
+import com.adobebetter.app.data.model.FileFilterMatcher
+import com.adobebetter.app.data.model.FileFilterState
+import com.adobebetter.app.data.model.NameMatchMode
+import com.adobebetter.app.data.model.SizeFilter
 import com.adobebetter.app.data.model.SortOrder
 import com.adobebetter.app.data.model.TypeFilter
 import com.adobebetter.app.data.prefs.GlobalSettings
 import com.adobebetter.app.data.repository.DuplicateAnalysis
+import com.adobebetter.app.data.repository.DuplicateGroup
 import com.adobebetter.app.data.repository.FileDeduplicator
 import com.adobebetter.app.data.repository.StorageRootShortcut
 import com.adobebetter.app.updater.GitHubAsset
 import com.adobebetter.app.updater.UpdateCheckResult
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -31,7 +41,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 
 enum class MainTab {
@@ -72,7 +81,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         fileRepository.bookmarkedFoldersFlow
             .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val builtInRoots: List<StorageRootShortcut> = fileRepository.getBuiltInRoots()
+    private val _builtInRoots = MutableStateFlow(fileRepository.getBuiltInRoots())
+    val builtInRoots: StateFlow<List<StorageRootShortcut>> = _builtInRoots
 
     private val _selectedTab = MutableStateFlow(MainTab.FOLDERS)
     val selectedTab: StateFlow<MainTab> = _selectedTab
@@ -86,11 +96,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery
 
-    private val _typeFilter = MutableStateFlow(TypeFilter.ALL)
-    val typeFilter: StateFlow<TypeFilter> = _typeFilter
+    private val _fileFilterState = MutableStateFlow(FileFilterState())
+    val fileFilterState: StateFlow<FileFilterState> = _fileFilterState
 
     private val _isLoading = MutableStateFlow(false)
     val isLoading: StateFlow<Boolean> = _isLoading
+
+    private val _isCheckingDuplicates = MutableStateFlow(false)
+    val isCheckingDuplicates: StateFlow<Boolean> = _isCheckingDuplicates
 
     private val _hasAllFilesAccess = MutableStateFlow(checkStorageAccess())
     val hasAllFilesAccess: StateFlow<Boolean> = _hasAllFilesAccess
@@ -112,19 +125,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage
 
+    private var scanJob: Job? = null
+
+    private val filterControlsFlow = combine(
+        _searchQuery,
+        _fileFilterState,
+        _duplicateAnalysis
+    ) { query, filter, dupAnalysis ->
+        Triple(query, filter, dupAnalysis)
+    }
+
     val folderItems: StateFlow<List<DocumentFileItem>> = combine(
         _folderRawItems,
         allFileSettingsMap,
         globalSettings,
-        _searchQuery,
-        _typeFilter
-    ) { raw, settingsMap, global, query, filter ->
+        filterControlsFlow
+    ) { raw, settingsMap, global, (query, filter, dupAnalysis) ->
         applyDecorationsAndFilter(
             items = raw,
             settingsMap = settingsMap,
             global = global,
             query = query,
             filter = filter,
+            dupAnalysis = dupAnalysis,
             applyDuplicateHiding = global.hideDuplicates
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -133,15 +156,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _allScannedItems,
         allFileSettingsMap,
         globalSettings,
-        _searchQuery,
-        _typeFilter
-    ) { raw, settingsMap, global, query, filter ->
+        filterControlsFlow
+    ) { raw, settingsMap, global, (query, filter, dupAnalysis) ->
         applyDecorationsAndFilter(
             items = raw,
             settingsMap = settingsMap,
             global = global,
             query = query,
             filter = filter,
+            dupAnalysis = dupAnalysis,
             applyDuplicateHiding = global.hideDuplicates
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -150,17 +173,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _allScannedItems,
         allFileSettingsMap,
         globalSettings,
-        _searchQuery,
-        _typeFilter
-    ) { scanned, settingsMap, global, query, filter ->
-        val favPaths = settingsMap.values.filter { it.isFavorite || it.isPinned }.map { it.canonicalPath }.toSet()
-        val matching = scanned.filter { it.canonicalPath in favPaths }
+        filterControlsFlow
+    ) { scanned, settingsMap, global, (query, filter, dupAnalysis) ->
+        val favPaths = settingsMap.values
+            .filter { it.isFavorite || it.isPinned }
+            .map { it.canonicalPath }
+            .toSet()
+        val matching = scanned.filter { it.stableKey in favPaths || it.canonicalPath in favPaths }
         applyDecorationsAndFilter(
             items = matching,
             settingsMap = settingsMap,
             global = global,
             query = query,
             filter = filter,
+            dupAnalysis = dupAnalysis,
             applyDuplicateHiding = false
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -185,6 +211,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshAll() {
+        _builtInRoots.value = fileRepository.getBuiltInRoots()
         refreshCurrentFolder()
         refreshAllFilesScan()
         refreshCacheSize()
@@ -229,14 +256,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshAllFilesScan() {
-        viewModelScope.launch {
+        scanJob?.cancel()
+        scanJob = viewModelScope.launch {
             _isLoading.value = true
             val global = settingsRepository.globalSettingsFlow.first()
             val settingsMap = allFileSettingsMap.value
-            val scan = fileRepository.scanAllSupportedFiles(settingsMap, global)
-            _allScannedItems.value = scan.items
-            _duplicateAnalysis.value = scan.duplicateAnalysis
+            // Phase 1: Fast file discovery (MediaStore + all volumes + recursive SAF)
+            val discovered = fileRepository.discoverAllSupportedFiles(settingsMap, global)
+            _allScannedItems.value = discovered
             _isLoading.value = false
+
+            // Phase 2: Asynchronous duplicate analysis (grouped by byte size, SHA-256 cached in Room)
+            _isCheckingDuplicates.value = true
+            val dupAnalysis = fileRepository.analyzeDuplicates(discovered)
+            _duplicateAnalysis.value = dupAnalysis
+            _isCheckingDuplicates.value = false
         }
     }
 
@@ -251,7 +285,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setTypeFilter(filter: TypeFilter) {
-        _typeFilter.value = filter
+        _fileFilterState.value = _fileFilterState.value.copy(typeFilter = filter)
+    }
+
+    fun updateFileFilter(transform: (FileFilterState) -> FileFilterState) {
+        _fileFilterState.value = transform(_fileFilterState.value)
+    }
+
+    fun clearAllFilters() {
+        _fileFilterState.value = FileFilterState()
+    }
+
+    fun clearExtraFilters() {
+        _fileFilterState.value = _fileFilterState.value.copy(
+            dateFilter = DateFilter.ANY,
+            sizeFilter = SizeFilter.ANY,
+            nameFilter = "",
+            nameMatchMode = NameMatchMode.CONTAINS
+        )
     }
 
     fun updateSortOrder(order: SortOrder) {
@@ -272,6 +323,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleHideDuplicates(enabled: Boolean) {
         viewModelScope.launch {
             settingsRepository.updateGlobalSettings { it.copy(hideDuplicates = enabled) }
+        }
+    }
+
+    fun getDuplicateGroupForItem(item: DocumentFileItem): DuplicateGroup? {
+        val analysis = _duplicateAnalysis.value
+        val targetPath = FileDeduplicator.canonicalizePath(item.canonicalPath)
+        return analysis.groups.firstOrNull { group ->
+            group.entries.any { it.canonicalPath == targetPath }
+        }
+    }
+
+    fun deleteDuplicatePaths(paths: List<String>) {
+        if (paths.isEmpty()) return
+        viewModelScope.launch {
+            val deleted = fileRepository.deleteFilesByPaths(paths)
+            if (deleted > 0) {
+                paths.forEach { thumbnailEngine.invalidate(it) }
+                refreshAll()
+            }
         }
     }
 
@@ -315,14 +385,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deletePathFromDuplicateManager(path: String) {
-        viewModelScope.launch {
-            val file = File(path)
-            val deleted = withContext(Dispatchers.IO) { file.exists() && file.delete() }
-            if (deleted) {
-                thumbnailEngine.invalidate(path)
-                refreshAll()
-            }
-        }
+        deleteDuplicatePaths(listOf(path))
     }
 
     fun toggleFavorite(item: DocumentFileItem) {
@@ -455,7 +518,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Environment.isExternalStorageManager()
         } else {
-            true
+            ContextCompat.checkSelfPermission(
+                getApplication(),
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
         }
     }
 
@@ -464,31 +530,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         settingsMap: Map<String, FileSettingsEntity>,
         global: GlobalSettings,
         query: String,
-        filter: TypeFilter,
+        filter: FileFilterState,
+        dupAnalysis: DuplicateAnalysis,
         applyDuplicateHiding: Boolean
     ): List<DocumentFileItem> {
-        val dupAnalysis = _duplicateAnalysis.value
         val q = query.trim().lowercase()
+        val nowMillis = System.currentTimeMillis()
 
         val decorated = items.mapNotNull { item ->
             if (item.isDirectory) {
                 if (q.isNotEmpty() && !item.name.lowercase().contains(q)) return@mapNotNull null
+                if (!FileFilterMatcher.matches(item, filter, nowMillis)) return@mapNotNull null
                 return@mapNotNull item
             }
 
-            val matchesFilter = when (filter) {
-                TypeFilter.ALL -> true
-                TypeFilter.PDF -> item.type == DocumentType.PDF
-                TypeFilter.IMAGE -> item.type == DocumentType.IMAGE
-                TypeFilter.TEXT -> item.type == DocumentType.TEXT
-            }
-            if (!matchesFilter) return@mapNotNull null
-
             val entity = settingsMap[item.canonicalPath] ?: settingsMap[item.uriString]
-            val effective = com.adobebetter.app.data.model.EffectiveFileSettings.resolve(global, entity)
+            val effective = EffectiveFileSettings.resolve(global, entity)
             val displayName = effective.displayNameOverride ?: item.name
             val isHiddenDup = item.canonicalPath in dupAnalysis.hiddenPaths
             if (applyDuplicateHiding && isHiddenDup) return@mapNotNull null
+
+            val decoratedItem = item.copy(
+                displayName = displayName,
+                contentHash = dupAnalysis.hashByPath[item.canonicalPath] ?: item.contentHash,
+                hasCustomSettings = effective.hasCustomOverrides,
+                isFavorite = effective.isFavorite,
+                isPinned = effective.isPinned,
+                tags = effective.tags,
+                duplicateGroupSize = dupAnalysis.groupSizeByPath[item.canonicalPath] ?: item.duplicateGroupSize,
+                isDuplicateHidden = isHiddenDup
+            )
+
+            if (!FileFilterMatcher.matches(decoratedItem, filter, nowMillis)) return@mapNotNull null
 
             if (q.isNotEmpty()) {
                 val matched = displayName.lowercase().contains(q) ||
@@ -497,15 +570,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (!matched) return@mapNotNull null
             }
 
-            item.copy(
-                displayName = displayName,
-                hasCustomSettings = effective.hasCustomOverrides,
-                isFavorite = effective.isFavorite,
-                isPinned = effective.isPinned,
-                tags = effective.tags,
-                duplicateGroupSize = dupAnalysis.groupSizeByPath[item.canonicalPath] ?: item.duplicateGroupSize,
-                isDuplicateHidden = isHiddenDup
-            )
+            decoratedItem
         }
 
         val comparator = when (global.sortOrder) {

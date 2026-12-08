@@ -25,13 +25,17 @@ import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -41,6 +45,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -49,12 +54,20 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,13 +75,17 @@ import androidx.compose.ui.unit.dp
 import com.adobebetter.app.R
 import com.adobebetter.app.data.db.BookmarkedFolderEntity
 import com.adobebetter.app.data.model.BrowserViewMode
+import com.adobebetter.app.data.model.DateFilter
 import com.adobebetter.app.data.model.DocumentFileItem
+import com.adobebetter.app.data.model.FileFilterState
+import com.adobebetter.app.data.model.SizeFilter
 import com.adobebetter.app.data.model.SortOrder
 import com.adobebetter.app.data.model.TypeFilter
 import com.adobebetter.app.data.prefs.GlobalSettings
 import com.adobebetter.app.data.repository.DuplicateAnalysis
 import com.adobebetter.app.data.repository.StorageRootShortcut
 import com.adobebetter.app.engine.thumbnail.ThumbnailEngine
+import kotlin.math.roundToInt
 
 @Composable
 fun BrowserScreen(
@@ -80,13 +97,17 @@ fun BrowserScreen(
     bookmarkedFolders: List<BookmarkedFolderEntity>,
     globalSettings: GlobalSettings,
     searchQuery: String,
-    typeFilter: TypeFilter,
+    fileFilterState: FileFilterState,
     isLoading: Boolean,
+    isCheckingDuplicates: Boolean,
     hasAllFilesAccess: Boolean,
     duplicateAnalysis: DuplicateAnalysis,
     thumbnailEngine: ThumbnailEngine,
     onSearchChange: (String) -> Unit,
     onTypeFilterChange: (TypeFilter) -> Unit,
+    onUpdateFileFilter: ((FileFilterState) -> FileFilterState) -> Unit,
+    onClearExtraFilters: () -> Unit,
+    onOpenFilterSheet: () -> Unit,
     onSortChange: (SortOrder) -> Unit,
     onToggleViewMode: () -> Unit,
     onToggleHideDuplicates: (Boolean) -> Unit,
@@ -105,7 +126,8 @@ fun BrowserScreen(
     onRenameItem: (DocumentFileItem, String) -> Unit,
     onDuplicateItem: (DocumentFileItem) -> Unit,
     onShareItem: (DocumentFileItem) -> Unit,
-    onDeleteItem: (DocumentFileItem) -> Unit
+    onDeleteItem: (DocumentFileItem) -> Unit,
+    onDeleteItemDuplicates: (DocumentFileItem) -> Unit
 ) {
     var sortMenuOpen by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
@@ -113,241 +135,357 @@ fun BrowserScreen(
     var deleteTarget by remember { mutableStateOf<DocumentFileItem?>(null) }
     var infoTarget by remember { mutableStateOf<DocumentFileItem?>(null) }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        if (!hasAllFilesAccess) {
-            StoragePermissionBanner(
-                onGrantClick = onGrantStorageAccess,
-                onPickFileClick = onOpenSafFile
-            )
-        }
+    // Collapsible header state driven by list scroll
+    var headerHeightPx by remember { mutableFloatStateOf(0f) }
+    var headerOffsetPx by remember { mutableFloatStateOf(0f) }
 
-        // Search + View mode + Sort row
-        Row(
+    LaunchedEffect(selectedTab, currentFolderPath, items.isEmpty(), fileFilterState.activeFilterCount) {
+        headerOffsetPx = 0f
+    }
+
+    val headerNestedScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val dy = available.y
+                if (headerHeightPx <= 0f || dy == 0f) return Offset.Zero
+                val oldOffset = headerOffsetPx
+                val newOffset = (oldOffset + dy).coerceIn(-headerHeightPx, 0f)
+                val consumed = newOffset - oldOffset
+                headerOffsetPx = newOffset
+                return Offset(0f, consumed)
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .nestedScroll(headerNestedScroll)
+    ) {
+        // Collapsible header containing all controls above the file list
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                .clipToBounds()
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    val fullHeight = placeable.height
+                    if (headerHeightPx != fullHeight.toFloat()) {
+                        headerHeightPx = fullHeight.toFloat()
+                        headerOffsetPx = headerOffsetPx.coerceIn(-headerHeightPx, 0f)
+                    }
+                    val visibleHeight = (fullHeight + headerOffsetPx.roundToInt()).coerceIn(0, fullHeight)
+                    layout(placeable.width, visibleHeight) {
+                        placeable.placeRelative(0, headerOffsetPx.roundToInt())
+                    }
+                }
         ) {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = onSearchChange,
-                placeholder = { Text(stringResource(R.string.search_files_hint), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { onSearchChange("") }) {
-                            Icon(Icons.Default.Clear, contentDescription = null)
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.weight(1f)
-            )
-
-            IconButton(onClick = onToggleViewMode) {
-                Icon(
-                    imageVector = if (globalSettings.browserViewMode == BrowserViewMode.GRID) {
-                        Icons.AutoMirrored.Filled.ViewList
-                    } else {
-                        Icons.Default.GridView
-                    },
-                    contentDescription = if (globalSettings.browserViewMode == BrowserViewMode.GRID) {
-                        stringResource(R.string.view_list)
-                    } else {
-                        stringResource(R.string.view_grid)
-                    }
+            if (!hasAllFilesAccess) {
+                StoragePermissionBanner(
+                    onGrantClick = onGrantStorageAccess,
+                    onPickFileClick = onOpenSafFile
                 )
             }
 
-            Box {
-                IconButton(onClick = { sortMenuOpen = true }) {
-                    Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = stringResource(R.string.sort_by))
-                }
-                DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
-                    SortOrder.entries.forEach { order ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = sortLabel(order),
-                                    fontWeight = if (order == globalSettings.sortOrder) FontWeight.Bold else FontWeight.Normal
-                                )
-                            },
-                            onClick = {
-                                sortMenuOpen = false
-                                onSortChange(order)
-                            }
-                        )
-                    }
-                }
-            }
-        }
-
-        // Quick-jump folder roots (Folders tab only)
-        if (selectedTab == MainTab.FOLDERS) {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(bottom = 4.dp)
-            ) {
-                items(builtInRoots, key = { it.id }) { root ->
-                    val label = when (root.id) {
-                        "storage" -> stringResource(R.string.root_internal_storage)
-                        "downloads" -> stringResource(R.string.root_downloads)
-                        "documents" -> stringResource(R.string.root_documents)
-                        "pictures" -> stringResource(R.string.root_pictures)
-                        "dcim" -> stringResource(R.string.root_dcim)
-                        else -> root.customLabel ?: root.id
-                    }
-                    FilterChip(
-                        selected = !currentFolderIsSaf && currentFolderPath == root.pathOrUri,
-                        onClick = { onSelectRoot(root.pathOrUri, false) },
-                        label = { Text(label) }
-                    )
-                }
-                items(bookmarkedFolders, key = { it.uriOrPath }) { bookmark ->
-                    FilterChip(
-                        selected = currentFolderPath == bookmark.uriOrPath,
-                        onClick = { onSelectRoot(bookmark.uriOrPath, bookmark.isSafUri) },
-                        label = { Text(bookmark.displayName) }
-                    )
-                }
-                item {
-                    AssistChip(
-                        onClick = onAddSafFolder,
-                        leadingIcon = { Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp)) },
-                        label = { Text(stringResource(R.string.add_folder)) }
-                    )
-                }
-            }
-
-            // Current folder path bar + Up + New folder
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+            // Search + Filter + View mode + Sort row
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 2.dp),
-                shape = RoundedCornerShape(10.dp)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    IconButton(onClick = onNavigateUp, modifier = Modifier.size(34.dp)) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchChange,
+                    placeholder = {
+                        Text(
+                            stringResource(R.string.search_files_hint),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { onSearchChange("") }) {
+                                Icon(Icons.Default.Clear, contentDescription = null)
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f)
+                )
+
+                IconButton(onClick = onOpenFilterSheet) {
+                    BadgedBox(
+                        badge = {
+                            if (fileFilterState.activeFilterCount > 0) {
+                                Badge {
+                                    Text("${fileFilterState.activeFilterCount}")
+                                }
+                            }
+                        }
+                    ) {
                         Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.folder_up),
-                            modifier = Modifier.size(18.dp)
+                            Icons.Default.FilterList,
+                            contentDescription = stringResource(R.string.filter_button)
                         )
                     }
-                    Text(
-                        text = if (currentFolderIsSaf) {
-                            bookmarkedFolders.firstOrNull { it.uriOrPath == currentFolderPath }?.displayName
-                                ?: currentFolderPath
+                }
+
+                IconButton(onClick = onToggleViewMode) {
+                    Icon(
+                        imageVector = if (globalSettings.browserViewMode == BrowserViewMode.GRID) {
+                            Icons.AutoMirrored.Filled.ViewList
                         } else {
-                            currentFolderPath.replace("/storage/emulated/0", stringResource(R.string.root_internal_storage))
+                            Icons.Default.GridView
                         },
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        contentDescription = if (globalSettings.browserViewMode == BrowserViewMode.GRID) {
+                            stringResource(R.string.view_list)
+                        } else {
+                            stringResource(R.string.view_grid)
+                        }
                     )
-                    if (!currentFolderIsSaf) {
-                        IconButton(onClick = { showNewFolderDialog = true }, modifier = Modifier.size(34.dp)) {
+                }
+
+                Box {
+                    IconButton(onClick = { sortMenuOpen = true }) {
+                        Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = stringResource(R.string.sort_by))
+                    }
+                    DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
+                        SortOrder.entries.forEach { order ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = sortLabel(order),
+                                        fontWeight = if (order == globalSettings.sortOrder) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                },
+                                onClick = {
+                                    sortMenuOpen = false
+                                    onSortChange(order)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Quick-jump folder roots (Folders tab only)
+            if (selectedTab == MainTab.FOLDERS) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(bottom = 4.dp)
+                ) {
+                    items(builtInRoots, key = { it.id }) { root ->
+                        val label = when (root.id) {
+                            "storage" -> stringResource(R.string.root_internal_storage)
+                            "downloads" -> stringResource(R.string.root_downloads)
+                            "documents" -> stringResource(R.string.root_documents)
+                            "pictures" -> stringResource(R.string.root_pictures)
+                            "dcim" -> stringResource(R.string.root_dcim)
+                            else -> root.customLabel ?: stringResource(R.string.root_sd_card)
+                        }
+                        FilterChip(
+                            selected = !currentFolderIsSaf && currentFolderPath == root.pathOrUri,
+                            onClick = { onSelectRoot(root.pathOrUri, false) },
+                            label = { Text(label) }
+                        )
+                    }
+                    items(bookmarkedFolders, key = { it.uriOrPath }) { bookmark ->
+                        FilterChip(
+                            selected = currentFolderPath == bookmark.uriOrPath,
+                            onClick = { onSelectRoot(bookmark.uriOrPath, bookmark.isSafUri) },
+                            label = { Text(bookmark.displayName) }
+                        )
+                    }
+                    item {
+                        AssistChip(
+                            onClick = onAddSafFolder,
+                            leadingIcon = { Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp)) },
+                            label = { Text(stringResource(R.string.add_folder)) }
+                        )
+                    }
+                }
+
+                // Current folder path bar + Up + New folder
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        IconButton(onClick = onNavigateUp, modifier = Modifier.size(34.dp)) {
                             Icon(
-                                Icons.Default.CreateNewFolder,
-                                contentDescription = stringResource(R.string.create_folder),
+                                Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.folder_up),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Text(
+                            text = if (currentFolderIsSaf) {
+                                bookmarkedFolders.firstOrNull { it.uriOrPath == currentFolderPath }?.displayName
+                                    ?: currentFolderPath
+                            } else {
+                                currentFolderPath.replace("/storage/emulated/0", stringResource(R.string.root_internal_storage))
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (!currentFolderIsSaf) {
+                            IconButton(onClick = { showNewFolderDialog = true }, modifier = Modifier.size(34.dp)) {
+                                Icon(
+                                    Icons.Default.CreateNewFolder,
+                                    contentDescription = stringResource(R.string.create_folder),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        IconButton(onClick = onOpenSafFile, modifier = Modifier.size(34.dp)) {
+                            Icon(
+                                Icons.Default.FolderOpen,
+                                contentDescription = stringResource(R.string.open_file_picker),
                                 modifier = Modifier.size(18.dp)
                             )
                         }
                     }
-                    IconButton(onClick = onOpenSafFile, modifier = Modifier.size(34.dp)) {
-                        Icon(
-                            Icons.Default.FolderOpen,
-                            contentDescription = stringResource(R.string.open_file_picker),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
                 }
             }
-        }
 
-        // File type filters
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            item {
-                FilterChip(
-                    selected = typeFilter == TypeFilter.ALL,
-                    onClick = { onTypeFilterChange(TypeFilter.ALL) },
-                    label = { Text(stringResource(R.string.filter_all)) }
-                )
-            }
-            item {
-                FilterChip(
-                    selected = typeFilter == TypeFilter.PDF,
-                    onClick = { onTypeFilterChange(TypeFilter.PDF) },
-                    label = { Text(stringResource(R.string.filter_pdf)) }
-                )
-            }
-            item {
-                FilterChip(
-                    selected = typeFilter == TypeFilter.IMAGE,
-                    onClick = { onTypeFilterChange(TypeFilter.IMAGE) },
-                    label = { Text(stringResource(R.string.filter_images)) }
-                )
-            }
-            item {
-                FilterChip(
-                    selected = typeFilter == TypeFilter.TEXT,
-                    onClick = { onTypeFilterChange(TypeFilter.TEXT) },
-                    label = { Text(stringResource(R.string.filter_text)) }
-                )
-            }
-        }
-
-        // Deduplication banner (All Files or whenever duplicates exist)
-        if (duplicateAnalysis.groups.isNotEmpty() || selectedTab == MainTab.ALL_FILES) {
-            Surface(
-                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp)
+            // File type filters + Active Date/Size/Name filter chips
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (globalSettings.hideDuplicates && duplicateAnalysis.hiddenPaths.isNotEmpty()) {
-                                stringResource(R.string.duplicates_hidden_banner, duplicateAnalysis.hiddenPaths.size)
-                            } else if (duplicateAnalysis.groups.isNotEmpty()) {
-                                stringResource(R.string.duplicates_found_banner, duplicateAnalysis.groups.size)
-                            } else {
-                                stringResource(R.string.hide_duplicates_toggle)
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                    if (duplicateAnalysis.groups.isNotEmpty()) {
-                        TextButton(onClick = onOpenDuplicatesDialog) {
-                            Text(stringResource(R.string.manage_duplicates))
-                        }
-                    }
-                    Switch(
-                        checked = globalSettings.hideDuplicates,
-                        onCheckedChange = onToggleHideDuplicates
+                item {
+                    FilterChip(
+                        selected = fileFilterState.typeFilter == TypeFilter.ALL,
+                        onClick = { onTypeFilterChange(TypeFilter.ALL) },
+                        label = { Text(stringResource(R.string.filter_all)) }
                     )
                 }
+                item {
+                    FilterChip(
+                        selected = fileFilterState.typeFilter == TypeFilter.PDF,
+                        onClick = { onTypeFilterChange(TypeFilter.PDF) },
+                        label = { Text(stringResource(R.string.filter_pdf)) }
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = fileFilterState.typeFilter == TypeFilter.IMAGE,
+                        onClick = { onTypeFilterChange(TypeFilter.IMAGE) },
+                        label = { Text(stringResource(R.string.filter_images)) }
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = fileFilterState.typeFilter == TypeFilter.TEXT,
+                        onClick = { onTypeFilterChange(TypeFilter.TEXT) },
+                        label = { Text(stringResource(R.string.filter_text)) }
+                    )
+                }
+                if (fileFilterState.dateFilter != DateFilter.ANY) {
+                    item {
+                        InputChip(
+                            selected = true,
+                            onClick = { onUpdateFileFilter { it.copy(dateFilter = DateFilter.ANY) } },
+                            label = { Text(dateFilterLabel(fileFilterState.dateFilter)) },
+                            trailingIcon = { Icon(Icons.Default.Close, null, Modifier.size(14.dp)) }
+                        )
+                    }
+                }
+                if (fileFilterState.sizeFilter != SizeFilter.ANY) {
+                    item {
+                        InputChip(
+                            selected = true,
+                            onClick = { onUpdateFileFilter { it.copy(sizeFilter = SizeFilter.ANY) } },
+                            label = { Text(sizeFilterLabel(fileFilterState.sizeFilter)) },
+                            trailingIcon = { Icon(Icons.Default.Close, null, Modifier.size(14.dp)) }
+                        )
+                    }
+                }
+                if (fileFilterState.nameFilter.isNotBlank()) {
+                    item {
+                        InputChip(
+                            selected = true,
+                            onClick = { onUpdateFileFilter { it.copy(nameFilter = "") } },
+                            label = {
+                                Text("${nameMatchLabel(fileFilterState.nameMatchMode)}: \"${fileFilterState.nameFilter}\"")
+                            },
+                            trailingIcon = { Icon(Icons.Default.Close, null, Modifier.size(14.dp)) }
+                        )
+                    }
+                }
+                if (fileFilterState.activeFilterCount > 1) {
+                    item {
+                        AssistChip(
+                            onClick = onClearExtraFilters,
+                            label = { Text(stringResource(R.string.clear_filters)) }
+                        )
+                    }
+                }
+            }
+
+            // Deduplication banner + item count
+            if (duplicateAnalysis.groups.isNotEmpty() || selectedTab == MainTab.ALL_FILES || isCheckingDuplicates) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = when {
+                                    isCheckingDuplicates && duplicateAnalysis.groups.isEmpty() ->
+                                        stringResource(R.string.checking_duplicates_status)
+                                    globalSettings.hideDuplicates && duplicateAnalysis.hiddenPaths.isNotEmpty() ->
+                                        stringResource(R.string.duplicates_hidden_banner, duplicateAnalysis.hiddenPaths.size)
+                                    duplicateAnalysis.groups.isNotEmpty() ->
+                                        stringResource(R.string.duplicates_found_banner, duplicateAnalysis.groups.size)
+                                    else ->
+                                        stringResource(R.string.hide_duplicates_toggle)
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = stringResource(R.string.files_count_label, items.count { !it.isDirectory }),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (duplicateAnalysis.groups.isNotEmpty()) {
+                            TextButton(onClick = onOpenDuplicatesDialog) {
+                                Text(stringResource(R.string.manage_duplicates))
+                            }
+                        }
+                        Switch(
+                            checked = globalSettings.hideDuplicates,
+                            onCheckedChange = onToggleHideDuplicates
+                        )
+                    }
+                }
             }
         }
 
-        // Content area
+        // Scrollable File List / Grid Area
         if (isLoading && items.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -384,10 +522,20 @@ fun BrowserScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.height(14.dp))
-                    OutlinedButton(onClick = onOpenSafFile) {
-                        Icon(Icons.Default.FolderOpen, null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.open_file_picker))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (fileFilterState.hasActiveFilters) {
+                            OutlinedButton(onClick = {
+                                onTypeFilterChange(TypeFilter.ALL)
+                                onClearExtraFilters()
+                            }) {
+                                Text(stringResource(R.string.clear_filters))
+                            }
+                        }
+                        OutlinedButton(onClick = onOpenSafFile) {
+                            Icon(Icons.Default.FolderOpen, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.open_file_picker))
+                        }
                     }
                 }
             }
@@ -412,7 +560,8 @@ fun BrowserScreen(
                         onDuplicate = { onDuplicateItem(item) },
                         onShare = { onShareItem(item) },
                         onInfo = { infoTarget = item },
-                        onDelete = { deleteTarget = item }
+                        onDelete = { deleteTarget = item },
+                        onDeleteDuplicates = { onItemDuplicatesClick(item, onDeleteItemDuplicates) }
                     )
                 }
             }
@@ -435,7 +584,8 @@ fun BrowserScreen(
                         onDuplicate = { onDuplicateItem(item) },
                         onShare = { onShareItem(item) },
                         onInfo = { infoTarget = item },
-                        onDelete = { deleteTarget = item }
+                        onDelete = { deleteTarget = item },
+                        onDeleteDuplicates = { onItemDuplicatesClick(item, onDeleteItemDuplicates) }
                     )
                 }
             }
@@ -500,6 +650,13 @@ fun BrowserScreen(
     infoTarget?.let { target ->
         FileInfoDialog(item = target, onDismiss = { infoTarget = null })
     }
+}
+
+private inline fun onItemDuplicatesClick(
+    item: DocumentFileItem,
+    callback: (DocumentFileItem) -> Unit
+) {
+    callback(item)
 }
 
 @Composable

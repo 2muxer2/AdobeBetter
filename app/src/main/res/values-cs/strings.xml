@@ -282,4 +282,35 @@
     <string name="word_wrap">Zalamování řádků</string>
     <string name="monospace_font">Neproporcionální písmo</string>
     <string name="text_stats">%1$d řádků · %2$d znaků</string>
+
+    <!-- v1.1.0 Filters, Scanning & Duplicate Menu -->
+    <string name="filter_button">Filtry</string>
+    <string name="filter_sheet_title">Filtrovat soubory</string>
+    <string name="filter_by_name">Filtr podle názvu</string>
+    <string name="filter_by_name_hint">Odpovídá názvu souboru…</string>
+    <string name="name_match_contains">Obsahuje</string>
+    <string name="name_match_starts_with">Začíná na</string>
+    <string name="name_match_ends_with">Končí na</string>
+    <string name="name_match_exact">Přesně</string>
+    <string name="filter_by_date">Datum úpravy</string>
+    <string name="date_any">Kdykoli</string>
+    <string name="date_today">Dnes</string>
+    <string name="date_last_7_days">Posledních 7 dní</string>
+    <string name="date_last_30_days">Posledních 30 dní</string>
+    <string name="date_this_year">Tento rok</string>
+    <string name="date_older_than_year">Starší než 1 rok</string>
+    <string name="filter_by_size">Velikost souboru</string>
+    <string name="size_any">Jakákoli velikost</string>
+    <string name="size_under_1mb">&lt; 1 MB</string>
+    <string name="size_1_to_10mb">1–10 MB</string>
+    <string name="size_10_to_50mb">10–50 MB</string>
+    <string name="size_over_50mb">&gt; 50 MB</string>
+    <string name="clear_filters">Vymazat filtry</string>
+    <string name="action_delete_duplicates">Smazat duplicitu (%1$d)</string>
+    <string name="delete_file_duplicates_title">Duplicitní kopie souboru</string>
+    <string name="delete_other_copies_button">Smazat ostatní kopie (%1$d)</string>
+    <string name="current_file_tag">Aktuální soubor</string>
+    <string name="root_sd_card">SD karta</string>
+    <string name="files_count_label">%1$d souborů</string>
+    <string name="checking_duplicates_status">Hledání duplicit…</string>
 </resources>

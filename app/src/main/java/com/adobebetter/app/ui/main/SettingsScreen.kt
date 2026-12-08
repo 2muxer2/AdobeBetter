@@ -152,9 +152,9 @@ fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(10.dp))
-            Row(
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
                     onClick = onCheckUpdates,
@@ -167,11 +167,19 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onPrimary
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.checking_updates))
+                        Text(
+                            text = stringResource(R.string.checking_updates),
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     } else {
                         Icon(Icons.Default.SystemUpdate, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.check_for_updates))
+                        Text(
+                            text = stringResource(R.string.check_for_updates),
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
                 OutlinedButton(
@@ -184,7 +192,11 @@ fun SettingsScreen(
                         }
                     }
                 ) {
-                    Text(stringResource(R.string.open_on_github))
+                    Text(
+                        text = stringResource(R.string.open_on_github),
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }

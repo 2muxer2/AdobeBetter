@@ -313,4 +313,6 @@
     <string name="root_sd_card">SD-карта</string>
     <string name="files_count_label">%1$d файлов</string>
     <string name="checking_duplicates_status">Поиск дубликатов…</string>
+    <string name="preview_tap_to_enlarge">Нажмите на превью, чтобы увеличить его перед удалением.</string>
+    <string name="preview_dialog_title">Предпросмотр файла</string>
 </resources>

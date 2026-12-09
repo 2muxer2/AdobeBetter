@@ -313,4 +313,6 @@
     <string name="root_sd_card">SD karta</string>
     <string name="files_count_label">%1$d souborů</string>
     <string name="checking_duplicates_status">Hledání duplicit…</string>
+    <string name="preview_tap_to_enlarge">Klepnutím na libovolný náhled jej před smazáním zvětšíte.</string>
+    <string name="preview_dialog_title">Náhled souboru</string>
 </resources>

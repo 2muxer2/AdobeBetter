@@ -313,4 +313,6 @@
     <string name="root_sd_card">SD Card</string>
     <string name="files_count_label">%1$d files</string>
     <string name="checking_duplicates_status">Checking duplicates…</string>
+    <string name="preview_tap_to_enlarge">Tap any preview to enlarge before deleting.</string>
+    <string name="preview_dialog_title">File Preview</string>
 </resources>

@@ -105,8 +105,8 @@ class ThumbnailEngine(private val context: Context) {
                     if (renderer.pageCount > 0) {
                         renderer.openPage(0).use { page ->
                             val aspect = page.height.toFloat() / page.width.coerceAtLeast(1).toFloat()
-                            val width = targetWidthPx.coerceIn(160, 512)
-                            val height = (width * aspect).toInt().coerceIn(160, 760)
+                            val width = targetWidthPx.coerceIn(160, 1080)
+                            val height = (width * aspect).toInt().coerceIn(160, 1600)
                             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                             bitmap.eraseColor(Color.WHITE)
                             page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
@@ -198,7 +198,7 @@ class ThumbnailEngine(private val context: Context) {
     }
 
     private fun generateLockedPdfCard(title: String, targetWidthPx: Int): Bitmap {
-        val width = targetWidthPx.coerceIn(200, 480)
+        val width = targetWidthPx.coerceIn(200, 960)
         val height = (width * 1.35f).toInt()
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -257,7 +257,7 @@ class ThumbnailEngine(private val context: Context) {
         targetWidthPx: Int,
         badge: String = "DOC"
     ): Bitmap {
-        val width = targetWidthPx.coerceIn(200, 480)
+        val width = targetWidthPx.coerceIn(200, 960)
         val height = (width * 1.35f).toInt()
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)

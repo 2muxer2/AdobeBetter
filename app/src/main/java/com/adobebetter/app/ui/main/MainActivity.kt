@@ -47,7 +47,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.adobebetter.app.BuildConfig
 import com.adobebetter.app.R
 import com.adobebetter.app.data.model.DocumentFileItem
-import com.adobebetter.app.data.repository.DuplicateGroup
+import com.adobebetter.app.data.repository.FileDeduplicator
 import com.adobebetter.app.ui.document.OpenWindowsBar
 import com.adobebetter.app.ui.theme.AdobeBetterTheme
 import com.adobebetter.app.windows.OpenWindowsRegistry
@@ -86,7 +86,7 @@ class MainActivity : AppCompatActivity() {
             var fileSettingsTarget by remember { mutableStateOf<DocumentFileItem?>(null) }
             var showDuplicatesDialog by remember { mutableStateOf(false) }
             var showFilterSheet by remember { mutableStateOf(false) }
-            var fileDuplicateTarget by remember { mutableStateOf<Pair<DocumentFileItem, DuplicateGroup>?>(null) }
+            var fileDuplicateTargetItem by remember { mutableStateOf<DocumentFileItem?>(null) }
             val snackbarHostState = remember { SnackbarHostState() }
             val scope = rememberCoroutineScope()
 
@@ -309,7 +309,7 @@ class MainActivity : AppCompatActivity() {
                                 onDeleteItemDuplicates = { item ->
                                     val group = viewModel.getDuplicateGroupForItem(item)
                                     if (group != null) {
-                                        fileDuplicateTarget = item to group
+                                        fileDuplicateTargetItem = item
                                     } else {
                                         showDuplicatesDialog = true
                                     }
@@ -341,18 +341,42 @@ class MainActivity : AppCompatActivity() {
                 if (showDuplicatesDialog) {
                     DuplicatesDialog(
                         analysis = duplicateAnalysis,
+                        thumbnailEngine = viewModel.thumbnailEngine,
                         onDeleteCopy = viewModel::deletePathFromDuplicateManager,
+                        onOpenFile = { item ->
+                            OpenWindowsRegistry.launchDocumentWindow(
+                                this@MainActivity,
+                                item,
+                                openInSeparateWindow = globalSettings.openInSeparateWindow
+                            )
+                        },
                         onDismiss = { showDuplicatesDialog = false }
                     )
                 }
 
-                fileDuplicateTarget?.let { (item, group) ->
-                    FileDuplicateDeleteDialog(
-                        targetItem = item,
-                        group = group,
-                        onDeletePaths = viewModel::deleteDuplicatePaths,
-                        onDismiss = { fileDuplicateTarget = null }
-                    )
+                fileDuplicateTargetItem?.let { item ->
+                    val targetCanonical = FileDeduplicator.canonicalizePath(item.canonicalPath)
+                    val liveGroup = duplicateAnalysis.groups.firstOrNull { grp ->
+                        grp.entries.any { it.canonicalPath == targetCanonical }
+                    }
+                    if (liveGroup == null) {
+                        fileDuplicateTargetItem = null
+                    } else {
+                        FileDuplicateDeleteDialog(
+                            targetItem = item,
+                            group = liveGroup,
+                            thumbnailEngine = viewModel.thumbnailEngine,
+                            onDeletePaths = viewModel::deleteDuplicatePaths,
+                            onOpenFile = { previewItem ->
+                                OpenWindowsRegistry.launchDocumentWindow(
+                                    this@MainActivity,
+                                    previewItem,
+                                    openInSeparateWindow = globalSettings.openInSeparateWindow
+                                )
+                            },
+                            onDismiss = { fileDuplicateTargetItem = null }
+                        )
+                    }
                 }
 
                 if (updateState.checkResult != null) {

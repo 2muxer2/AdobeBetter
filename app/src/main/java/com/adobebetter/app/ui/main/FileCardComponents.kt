@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -84,7 +86,9 @@ fun FileGridCard(
     onShare: () -> Unit,
     onInfo: () -> Unit,
     onDelete: () -> Unit,
-    onDeleteDuplicates: () -> Unit
+    onDeleteDuplicates: () -> Unit,
+    isBookmarked: Boolean = false,
+    onToggleFolderShortcut: () -> Unit = {}
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -212,7 +216,11 @@ fun FileGridCard(
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = if (item.isDirectory) {
-                            stringResource(R.string.folder_items_count, item.childCount)
+                            if (item.childCount >= 0) {
+                                stringResource(R.string.folder_items_count, item.childCount)
+                            } else {
+                                stringResource(R.string.folder_label)
+                            }
                         } else {
                             formatFileSize(item.sizeBytes)
                         },
@@ -222,30 +230,30 @@ fun FileGridCard(
                     )
                 }
 
-                if (!item.isDirectory) {
-                    Box {
-                        IconButton(onClick = { menuExpanded = true }) {
-                            Icon(
-                                imageVector = Icons.Default.MoreVert,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        FileActionsDropdown(
-                            expanded = menuExpanded,
-                            item = item,
-                            onDismiss = { menuExpanded = false },
-                            onOpenSeparateWindow = onOpenSeparateWindow,
-                            onOpenSettings = onOpenSettings,
-                            onRegeneratePreview = onRegeneratePreview,
-                            onRename = onRename,
-                            onDuplicate = onDuplicate,
-                            onShare = onShare,
-                            onInfo = onInfo,
-                            onDelete = onDelete,
-                            onDeleteDuplicates = onDeleteDuplicates
+                Box {
+                    IconButton(onClick = { menuExpanded = true }) {
+                        Icon(
+                            imageVector = Icons.Default.MoreVert,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
+                    FileActionsDropdown(
+                        expanded = menuExpanded,
+                        item = item,
+                        isBookmarked = isBookmarked,
+                        onDismiss = { menuExpanded = false },
+                        onOpenSeparateWindow = onOpenSeparateWindow,
+                        onOpenSettings = onOpenSettings,
+                        onRegeneratePreview = onRegeneratePreview,
+                        onRename = onRename,
+                        onDuplicate = onDuplicate,
+                        onShare = onShare,
+                        onInfo = onInfo,
+                        onDelete = onDelete,
+                        onDeleteDuplicates = onDeleteDuplicates,
+                        onToggleFolderShortcut = onToggleFolderShortcut
+                    )
                 }
             }
         }
@@ -266,7 +274,9 @@ fun FileListRow(
     onShare: () -> Unit,
     onInfo: () -> Unit,
     onDelete: () -> Unit,
-    onDeleteDuplicates: () -> Unit
+    onDeleteDuplicates: () -> Unit,
+    isBookmarked: Boolean = false,
+    onToggleFolderShortcut: () -> Unit = {}
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
@@ -338,7 +348,11 @@ fun FileListRow(
                 ) {
                     Text(
                         text = if (item.isDirectory) {
-                            stringResource(R.string.folder_items_count, item.childCount)
+                            if (item.childCount >= 0) {
+                                stringResource(R.string.folder_items_count, item.childCount)
+                            } else {
+                                stringResource(R.string.folder_label)
+                            }
                         } else {
                             "${formatFileSize(item.sizeBytes)} · ${formatTimestamp(item.lastModified)}"
                         },
@@ -371,25 +385,27 @@ fun FileListRow(
                         tint = if (item.isFavorite) Color(0xFFFFB300) else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Box {
-                    IconButton(onClick = { menuExpanded = true }) {
-                        Icon(imageVector = Icons.Default.MoreVert, contentDescription = null)
-                    }
-                    FileActionsDropdown(
-                        expanded = menuExpanded,
-                        item = item,
-                        onDismiss = { menuExpanded = false },
-                        onOpenSeparateWindow = onOpenSeparateWindow,
-                        onOpenSettings = onOpenSettings,
-                        onRegeneratePreview = onRegeneratePreview,
-                        onRename = onRename,
-                        onDuplicate = onDuplicate,
-                        onShare = onShare,
-                        onInfo = onInfo,
-                        onDelete = onDelete,
-                        onDeleteDuplicates = onDeleteDuplicates
-                    )
+            }
+            Box {
+                IconButton(onClick = { menuExpanded = true }) {
+                    Icon(imageVector = Icons.Default.MoreVert, contentDescription = null)
                 }
+                FileActionsDropdown(
+                    expanded = menuExpanded,
+                    item = item,
+                    isBookmarked = isBookmarked,
+                    onDismiss = { menuExpanded = false },
+                    onOpenSeparateWindow = onOpenSeparateWindow,
+                    onOpenSettings = onOpenSettings,
+                    onRegeneratePreview = onRegeneratePreview,
+                    onRename = onRename,
+                    onDuplicate = onDuplicate,
+                    onShare = onShare,
+                    onInfo = onInfo,
+                    onDelete = onDelete,
+                    onDeleteDuplicates = onDeleteDuplicates,
+                    onToggleFolderShortcut = onToggleFolderShortcut
+                )
             }
         }
     }
@@ -453,6 +469,7 @@ private fun SmallPillBadge(text: String, bgColor: Color) {
 private fun FileActionsDropdown(
     expanded: Boolean,
     item: DocumentFileItem,
+    isBookmarked: Boolean,
     onDismiss: () -> Unit,
     onOpenSeparateWindow: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -462,9 +479,49 @@ private fun FileActionsDropdown(
     onShare: () -> Unit,
     onInfo: () -> Unit,
     onDelete: () -> Unit,
-    onDeleteDuplicates: () -> Unit
+    onDeleteDuplicates: () -> Unit,
+    onToggleFolderShortcut: () -> Unit
 ) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        if (item.isDirectory) {
+            if (!item.isSafUri) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            stringResource(
+                                if (isBookmarked) {
+                                    R.string.remove_folder_shortcut
+                                } else {
+                                    R.string.add_folder_shortcut_title
+                                }
+                            )
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkAdd,
+                            contentDescription = null,
+                            tint = if (isBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                    },
+                    onClick = {
+                        onDismiss()
+                        onToggleFolderShortcut()
+                    }
+                )
+            }
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.action_rename)) },
+                leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, null) },
+                onClick = { onDismiss(); onRename() }
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.action_delete), color = MaterialTheme.colorScheme.error) },
+                leadingIcon = { Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error) },
+                onClick = { onDismiss(); onDelete() }
+            )
+            return@DropdownMenu
+        }
         DropdownMenuItem(
             text = { Text(stringResource(R.string.action_open_window)) },
             leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, null) },

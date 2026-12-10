@@ -315,4 +315,17 @@
     <string name="checking_duplicates_status">Checking duplicates…</string>
     <string name="preview_tap_to_enlarge">Tap any preview to enlarge before deleting.</string>
     <string name="preview_dialog_title">File Preview</string>
+    <string name="folder_label">Folder</string>
+    <string name="add_folder_shortcut_title">Add Folder Shortcut</string>
+    <string name="add_current_folder_shortcut">Add Current Folder</string>
+    <string name="remove_folder_shortcut">Remove Shortcut</string>
+    <string name="pick_external_folder_system">System Picker (SD / USB)</string>
+    <string name="shortcut_added_message">Shortcut added: %1$s</string>
+    <string name="shortcut_removed_message">Shortcut removed: %1$s</string>
+    <string name="filter_scope_label">Search Scope</string>
+    <string name="scope_whole_storage">Whole Storage</string>
+    <string name="scope_current_folder">This Folder</string>
+    <string name="showing_whole_storage_results">Showing %1$d results from whole storage</string>
+    <string name="reset_zoom">Reset zoom</string>
+    <string name="no_subfolders_label">No subfolders inside this folder</string>
 </resources>

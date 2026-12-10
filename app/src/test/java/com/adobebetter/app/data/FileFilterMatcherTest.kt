@@ -5,9 +5,11 @@ import com.adobebetter.app.data.model.DocumentFileItem
 import com.adobebetter.app.data.model.DocumentType
 import com.adobebetter.app.data.model.FileFilterMatcher
 import com.adobebetter.app.data.model.FileFilterState
+import com.adobebetter.app.data.model.FilterScope
 import com.adobebetter.app.data.model.NameMatchMode
 import com.adobebetter.app.data.model.SizeFilter
 import com.adobebetter.app.data.model.TypeFilter
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -143,5 +145,20 @@ class FileFilterMatcherTest {
         // Without name filter, folders remain navigable even when date/size/type filters are active
         val noNameFilter = filter.copy(nameFilter = "")
         assertTrue(FileFilterMatcher.matches(folder, noNameFilter, now))
+    }
+
+    @Test
+    fun filterScopeDefaultsToWholeStorageAndTracksActiveFilters() {
+        val initial = FileFilterState()
+        assertEquals(FilterScope.WHOLE_STORAGE, initial.scope)
+        assertFalse(initial.hasActiveFilters)
+
+        val pdfWholeStorage = initial.copy(typeFilter = TypeFilter.PDF)
+        assertEquals(FilterScope.WHOLE_STORAGE, pdfWholeStorage.scope)
+        assertTrue(pdfWholeStorage.hasActiveFilters)
+
+        val folderOnly = pdfWholeStorage.copy(scope = FilterScope.CURRENT_FOLDER)
+        assertEquals(FilterScope.CURRENT_FOLDER, folderOnly.scope)
+        assertTrue(folderOnly.hasActiveFilters)
     }
 }

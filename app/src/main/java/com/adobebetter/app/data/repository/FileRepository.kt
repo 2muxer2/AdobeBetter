@@ -24,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 data class StorageRootShortcut(
     val id: String,
@@ -142,45 +143,94 @@ class FileRepository(
         return list
     }
 
+    private val directoryCache = ConcurrentHashMap<String, List<DocumentFileItem>>()
+
+    fun getCachedDirectory(directoryPath: String): List<DocumentFileItem>? {
+        val key = FileDeduplicator.canonicalizePath(directoryPath)
+        return directoryCache[key]
+    }
+
+    fun invalidateDirectoryCache(directoryPath: String? = null) {
+        if (directoryPath == null) {
+            directoryCache.clear()
+        } else {
+            val key = FileDeduplicator.canonicalizePath(directoryPath)
+            directoryCache.remove(key)
+            val parent = File(key).parent?.let { FileDeduplicator.canonicalizePath(it) }
+            if (parent != null) {
+                directoryCache.remove(parent)
+            }
+        }
+    }
+
     suspend fun listDirectory(
         directoryPath: String,
         settingsMap: Map<String, FileSettingsEntity>,
         globalSettings: GlobalSettings
     ): List<DocumentFileItem> = withContext(Dispatchers.IO) {
-        val canonicalDir = FileDeduplicator.canonicalizePath(directoryPath)
+        val dirFile = File(FileDeduplicator.canonicalizePath(directoryPath))
+        val canonicalDir = resolveCanonicalPath(dirFile)
         val dir = File(canonicalDir)
         if (!dir.exists() || !dir.isDirectory || !dir.canRead()) {
             return@withContext emptyList()
         }
         val children = runCatching { dir.listFiles() }.getOrNull() ?: return@withContext emptyList()
         val mapped = children.mapNotNull { child ->
-            if (child.name.startsWith(".")) return@mapNotNull null
+            val name = child.name
+            if (name.startsWith(".")) return@mapNotNull null
+            val childCanonical = if (canonicalDir == "/") "/$name" else "$canonicalDir/$name"
             if (child.isDirectory) {
-                val childCanonical = resolveCanonicalPath(child)
-                val visibleCount = runCatching {
-                    child.listFiles()?.count {
-                        !it.name.startsWith(".") && (it.isDirectory || DocumentType.isSupported(it.name))
-                    }
-                }.getOrNull() ?: 0
                 DocumentFileItem(
                     canonicalPath = childCanonical,
                     uriString = Uri.fromFile(File(childCanonical)).toString(),
-                    name = child.name,
-                    displayName = child.name,
+                    name = name,
+                    displayName = name,
                     parentPath = canonicalDir,
                     isDirectory = true,
                     type = DocumentType.UNKNOWN,
                     sizeBytes = 0L,
                     lastModified = child.lastModified(),
-                    childCount = visibleCount
+                    childCount = -1
                 )
-            } else if (DocumentType.isSupported(child.name)) {
-                toFileItem(child, canonicalDir, settingsMap, globalSettings)
+            } else if (DocumentType.isSupported(name)) {
+                toFileItem(
+                    file = child,
+                    parentPath = canonicalDir,
+                    settingsMap = settingsMap,
+                    globalSettings = globalSettings,
+                    canonicalOverride = childCanonical
+                )
             } else {
                 null
             }
         }
-        FileDeduplicator.deduplicateByCanonicalPath(mapped) { it.canonicalPath }
+        val result = FileDeduplicator.deduplicateByCanonicalPath(mapped) { it.canonicalPath }
+        directoryCache[canonicalDir] = result
+        result
+    }
+
+    suspend fun computeSubfolderCounts(folderPaths: List<String>): Map<String, Int> = withContext(Dispatchers.IO) {
+        if (folderPaths.isEmpty()) return@withContext emptyMap()
+        val counts = HashMap<String, Int>(folderPaths.size)
+        for (path in folderPaths) {
+            val count = runCatching {
+                File(path).list()?.count { !it.startsWith(".") }
+            }.getOrNull() ?: 0
+            counts[path] = count
+        }
+        counts
+    }
+
+    suspend fun listSubdirectoriesFast(directoryPath: String): List<File> = withContext(Dispatchers.IO) {
+        val canonicalDir = FileDeduplicator.canonicalizePath(directoryPath)
+        val dir = File(canonicalDir)
+        if (!dir.exists() || !dir.isDirectory || !dir.canRead()) {
+            return@withContext emptyList()
+        }
+        val children = runCatching { dir.listFiles() }.getOrNull() ?: return@withContext emptyList()
+        children
+            .filter { it.isDirectory && !it.name.startsWith(".") && it.canRead() }
+            .sortedBy { it.name.lowercase() }
     }
 
     suspend fun listSafDirectory(
@@ -511,6 +561,7 @@ class FileRepository(
             val file = File(canonical)
             if (file.exists() && file.isFile && file.delete()) {
                 hashCacheDao.deleteByPath(canonical)
+                invalidateDirectoryCache(canonical)
                 deletedPaths.add(canonical)
                 deletedCount++
             }
@@ -578,6 +629,8 @@ class FileRepository(
             if (!target.exists() && !target.mkdirs()) {
                 error("Could not create folder ${target.absolutePath}")
             }
+            invalidateDirectoryCache(parentPath)
+            invalidateDirectoryCache(target.absolutePath)
             target
         }
     }
@@ -599,6 +652,8 @@ class FileRepository(
                 val newCanonical = resolveCanonicalPath(dest)
                 settingsRepository.migratePath(item.canonicalPath, newCanonical)
                 hashCacheDao.deleteByPath(item.canonicalPath)
+                invalidateDirectoryCache(item.canonicalPath)
+                invalidateDirectoryCache(newCanonical)
                 MediaScannerConnection.scanFile(context, arrayOf(newCanonical), null, null)
                 newCanonical
             }
@@ -619,6 +674,7 @@ class FileRepository(
                 idx++
             } while (candidate.exists())
             src.copyTo(candidate, overwrite = false)
+            invalidateDirectoryCache(candidate.absolutePath)
             MediaScannerConnection.scanFile(context, arrayOf(candidate.absolutePath), null, null)
             FileDeduplicator.canonicalizePath(candidate.absolutePath)
         }
@@ -638,6 +694,7 @@ class FileRepository(
                     if (!target.delete()) error("Could not delete file")
                 }
                 hashCacheDao.deleteByPath(item.canonicalPath)
+                invalidateDirectoryCache(item.canonicalPath)
                 MediaScannerConnection.scanFile(context, arrayOf(item.canonicalPath), null, null)
             }
         }
@@ -661,6 +718,19 @@ class FileRepository(
         entity
     }
 
+    suspend fun addLocalFolderBookmark(folderPath: String): BookmarkedFolderEntity = withContext(Dispatchers.IO) {
+        val dir = File(FileDeduplicator.canonicalizePath(folderPath))
+        val canonical = resolveCanonicalPath(dir)
+        val name = dir.name.ifBlank { canonical }
+        val entity = BookmarkedFolderEntity(
+            uriOrPath = canonical,
+            displayName = name,
+            isSafUri = false
+        )
+        bookmarkedFolderDao.upsert(entity)
+        entity
+    }
+
     suspend fun removeBookmarkedFolder(uriOrPath: String) {
         bookmarkedFolderDao.delete(uriOrPath)
     }
@@ -674,9 +744,10 @@ class FileRepository(
         file: File,
         parentPath: String,
         settingsMap: Map<String, FileSettingsEntity>,
-        globalSettings: GlobalSettings
+        globalSettings: GlobalSettings,
+        canonicalOverride: String? = null
     ): DocumentFileItem {
-        val canonical = resolveCanonicalPath(file)
+        val canonical = canonicalOverride ?: resolveCanonicalPath(file)
         val entity = settingsMap[canonical]
         val effective = EffectiveFileSettings.resolve(globalSettings, entity)
         return DocumentFileItem(

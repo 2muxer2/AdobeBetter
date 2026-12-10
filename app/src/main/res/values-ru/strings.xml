@@ -315,4 +315,17 @@
     <string name="checking_duplicates_status">Поиск дубликатов…</string>
     <string name="preview_tap_to_enlarge">Нажмите на превью, чтобы увеличить его перед удалением.</string>
     <string name="preview_dialog_title">Предпросмотр файла</string>
+    <string name="folder_label">Папка</string>
+    <string name="add_folder_shortcut_title">Добавить ярлык папки</string>
+    <string name="add_current_folder_shortcut">Добавить текущую папку</string>
+    <string name="remove_folder_shortcut">Удалить ярлык</string>
+    <string name="pick_external_folder_system">Системный выбор (SD / USB)</string>
+    <string name="shortcut_added_message">Ярлык добавлен: %1$s</string>
+    <string name="shortcut_removed_message">Ярлык удалён: %1$s</string>
+    <string name="filter_scope_label">Область поиска</string>
+    <string name="scope_whole_storage">Вся память</string>
+    <string name="scope_current_folder">Эта папка</string>
+    <string name="showing_whole_storage_results">Показано результатов из всей памяти: %1$d</string>
+    <string name="reset_zoom">Сбросить масштаб</string>
+    <string name="no_subfolders_label">В этой папке нет подпапок</string>
 </resources>

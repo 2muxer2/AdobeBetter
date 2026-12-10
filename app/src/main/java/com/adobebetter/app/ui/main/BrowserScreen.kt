@@ -1,5 +1,6 @@
 package com.adobebetter.app.ui.main
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,14 +25,18 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Badge
@@ -78,11 +83,13 @@ import com.adobebetter.app.data.model.BrowserViewMode
 import com.adobebetter.app.data.model.DateFilter
 import com.adobebetter.app.data.model.DocumentFileItem
 import com.adobebetter.app.data.model.FileFilterState
+import com.adobebetter.app.data.model.FilterScope
 import com.adobebetter.app.data.model.SizeFilter
 import com.adobebetter.app.data.model.SortOrder
 import com.adobebetter.app.data.model.TypeFilter
 import com.adobebetter.app.data.prefs.GlobalSettings
 import com.adobebetter.app.data.repository.DuplicateAnalysis
+import com.adobebetter.app.data.repository.FileDeduplicator
 import com.adobebetter.app.data.repository.StorageRootShortcut
 import com.adobebetter.app.engine.thumbnail.ThumbnailEngine
 import kotlin.math.roundToInt
@@ -98,6 +105,8 @@ fun BrowserScreen(
     globalSettings: GlobalSettings,
     searchQuery: String,
     fileFilterState: FileFilterState,
+    isShowingWholeStorageFilterResults: Boolean,
+    isCurrentFolderBookmarked: Boolean,
     isLoading: Boolean,
     isCheckingDuplicates: Boolean,
     hasAllFilesAccess: Boolean,
@@ -105,6 +114,7 @@ fun BrowserScreen(
     thumbnailEngine: ThumbnailEngine,
     onSearchChange: (String) -> Unit,
     onTypeFilterChange: (TypeFilter) -> Unit,
+    onSetFilterScope: (FilterScope) -> Unit,
     onUpdateFileFilter: ((FileFilterState) -> FileFilterState) -> Unit,
     onClearExtraFilters: () -> Unit,
     onOpenFilterSheet: () -> Unit,
@@ -114,7 +124,10 @@ fun BrowserScreen(
     onSelectRoot: (String, Boolean) -> Unit,
     onNavigateUp: () -> Unit,
     onCreateFolder: (String) -> Unit,
-    onAddSafFolder: () -> Unit,
+    onAddFolderShortcut: () -> Unit,
+    onToggleCurrentFolderShortcut: () -> Unit,
+    onToggleFolderItemShortcut: (DocumentFileItem) -> Unit,
+    onRemoveBookmarkedFolder: (String) -> Unit,
     onOpenSafFile: () -> Unit,
     onGrantStorageAccess: () -> Unit,
     onOpenDuplicatesDialog: () -> Unit,
@@ -299,19 +312,28 @@ fun BrowserScreen(
                         FilterChip(
                             selected = currentFolderPath == bookmark.uriOrPath,
                             onClick = { onSelectRoot(bookmark.uriOrPath, bookmark.isSafUri) },
-                            label = { Text(bookmark.displayName) }
+                            label = { Text(bookmark.displayName) },
+                            trailingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = stringResource(R.string.remove_folder_shortcut),
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clickable { onRemoveBookmarkedFolder(bookmark.uriOrPath) }
+                                )
+                            }
                         )
                     }
                     item {
                         AssistChip(
-                            onClick = onAddSafFolder,
+                            onClick = onAddFolderShortcut,
                             leadingIcon = { Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp)) },
                             label = { Text(stringResource(R.string.add_folder)) }
                         )
                     }
                 }
 
-                // Current folder path bar + Up + New folder
+                // Current folder path bar + Up + Bookmark + New folder
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                     modifier = Modifier
@@ -342,6 +364,30 @@ fun BrowserScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
+                        if (!currentFolderIsSaf || isCurrentFolderBookmarked) {
+                            IconButton(onClick = onToggleCurrentFolderShortcut, modifier = Modifier.size(34.dp)) {
+                                Icon(
+                                    imageVector = if (isCurrentFolderBookmarked) {
+                                        Icons.Default.Bookmark
+                                    } else {
+                                        Icons.Default.BookmarkBorder
+                                    },
+                                    contentDescription = stringResource(
+                                        if (isCurrentFolderBookmarked) {
+                                            R.string.remove_folder_shortcut
+                                        } else {
+                                            R.string.add_folder_shortcut_title
+                                        }
+                                    ),
+                                    tint = if (isCurrentFolderBookmarked) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                         if (!currentFolderIsSaf) {
                             IconButton(onClick = { showNewFolderDialog = true }, modifier = Modifier.size(34.dp)) {
                                 Icon(
@@ -362,7 +408,7 @@ fun BrowserScreen(
                 }
             }
 
-            // File type filters + Active Date/Size/Name filter chips
+            // File type filters + Whole-storage scope + Active Date/Size/Name filter chips
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -394,6 +440,31 @@ fun BrowserScreen(
                         onClick = { onTypeFilterChange(TypeFilter.TEXT) },
                         label = { Text(stringResource(R.string.filter_text)) }
                     )
+                }
+                if (selectedTab == MainTab.FOLDERS) {
+                    item {
+                        val isWhole = fileFilterState.scope == FilterScope.WHOLE_STORAGE
+                        FilterChip(
+                            selected = isWhole,
+                            onClick = {
+                                onSetFilterScope(if (isWhole) FilterScope.CURRENT_FOLDER else FilterScope.WHOLE_STORAGE)
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (isWhole) Icons.Default.Storage else Icons.Default.Folder,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = {
+                                Text(
+                                    stringResource(
+                                        if (isWhole) R.string.scope_whole_storage else R.string.scope_current_folder
+                                    )
+                                )
+                            }
+                        )
+                    }
                 }
                 if (fileFilterState.dateFilter != DateFilter.ANY) {
                     item {
@@ -433,6 +504,45 @@ fun BrowserScreen(
                             onClick = onClearExtraFilters,
                             label = { Text(stringResource(R.string.clear_filters)) }
                         )
+                    }
+                }
+            }
+
+            if (isShowingWholeStorageFilterResults) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 2.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Storage,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.showing_whole_storage_results, items.size),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = { onSetFilterScope(FilterScope.CURRENT_FOLDER) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.scope_current_folder),
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
                     }
                 }
             }
@@ -539,54 +649,67 @@ fun BrowserScreen(
                     }
                 }
             }
-        } else if (globalSettings.browserViewMode == BrowserViewMode.GRID) {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 152.dp),
-                contentPadding = PaddingValues(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                items(items, key = { it.stableKey }) { item ->
-                    FileGridCard(
-                        item = item,
-                        thumbnailEngine = thumbnailEngine,
-                        onClick = { onItemClick(item) },
-                        onOpenSeparateWindow = { onOpenSeparateWindow(item) },
-                        onOpenSettings = { onOpenFileSettings(item) },
-                        onToggleFavorite = { onToggleFavorite(item) },
-                        onRegeneratePreview = { onRegeneratePreview(item) },
-                        onRename = { renameTarget = item },
-                        onDuplicate = { onDuplicateItem(item) },
-                        onShare = { onShareItem(item) },
-                        onInfo = { infoTarget = item },
-                        onDelete = { deleteTarget = item },
-                        onDeleteDuplicates = { onItemDuplicatesClick(item, onDeleteItemDuplicates) }
-                    )
-                }
-            }
         } else {
-            LazyColumn(
-                contentPadding = PaddingValues(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                items(items, key = { it.stableKey }) { item ->
-                    FileListRow(
-                        item = item,
-                        thumbnailEngine = thumbnailEngine,
-                        onClick = { onItemClick(item) },
-                        onOpenSeparateWindow = { onOpenSeparateWindow(item) },
-                        onOpenSettings = { onOpenFileSettings(item) },
-                        onToggleFavorite = { onToggleFavorite(item) },
-                        onRegeneratePreview = { onRegeneratePreview(item) },
-                        onRename = { renameTarget = item },
-                        onDuplicate = { onDuplicateItem(item) },
-                        onShare = { onShareItem(item) },
-                        onInfo = { infoTarget = item },
-                        onDelete = { deleteTarget = item },
-                        onDeleteDuplicates = { onItemDuplicatesClick(item, onDeleteItemDuplicates) }
-                    )
+            val bookmarkedPaths = remember(bookmarkedFolders) {
+                bookmarkedFolders.map { FileDeduplicator.canonicalizePath(it.uriOrPath) }.toSet()
+            }
+            if (globalSettings.browserViewMode == BrowserViewMode.GRID) {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 152.dp),
+                    contentPadding = PaddingValues(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(items, key = { it.stableKey }) { item ->
+                        val isFolderBookmarked = item.isDirectory &&
+                            FileDeduplicator.canonicalizePath(item.canonicalPath) in bookmarkedPaths
+                        FileGridCard(
+                            item = item,
+                            thumbnailEngine = thumbnailEngine,
+                            onClick = { onItemClick(item) },
+                            onOpenSeparateWindow = { onOpenSeparateWindow(item) },
+                            onOpenSettings = { onOpenFileSettings(item) },
+                            onToggleFavorite = { onToggleFavorite(item) },
+                            onRegeneratePreview = { onRegeneratePreview(item) },
+                            onRename = { renameTarget = item },
+                            onDuplicate = { onDuplicateItem(item) },
+                            onShare = { onShareItem(item) },
+                            onInfo = { infoTarget = item },
+                            onDelete = { deleteTarget = item },
+                            onDeleteDuplicates = { onItemDuplicatesClick(item, onDeleteItemDuplicates) },
+                            isBookmarked = isFolderBookmarked,
+                            onToggleFolderShortcut = { onToggleFolderItemShortcut(item) }
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    contentPadding = PaddingValues(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(items, key = { it.stableKey }) { item ->
+                        val isFolderBookmarked = item.isDirectory &&
+                            FileDeduplicator.canonicalizePath(item.canonicalPath) in bookmarkedPaths
+                        FileListRow(
+                            item = item,
+                            thumbnailEngine = thumbnailEngine,
+                            onClick = { onItemClick(item) },
+                            onOpenSeparateWindow = { onOpenSeparateWindow(item) },
+                            onOpenSettings = { onOpenFileSettings(item) },
+                            onToggleFavorite = { onToggleFavorite(item) },
+                            onRegeneratePreview = { onRegeneratePreview(item) },
+                            onRename = { renameTarget = item },
+                            onDuplicate = { onDuplicateItem(item) },
+                            onShare = { onShareItem(item) },
+                            onInfo = { infoTarget = item },
+                            onDelete = { deleteTarget = item },
+                            onDeleteDuplicates = { onItemDuplicatesClick(item, onDeleteItemDuplicates) },
+                            isBookmarked = isFolderBookmarked,
+                            onToggleFolderShortcut = { onToggleFolderItemShortcut(item) }
+                        )
+                    }
                 }
             }
         }

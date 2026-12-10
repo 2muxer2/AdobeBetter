@@ -315,4 +315,17 @@
     <string name="checking_duplicates_status">Hledání duplicit…</string>
     <string name="preview_tap_to_enlarge">Klepnutím na libovolný náhled jej před smazáním zvětšíte.</string>
     <string name="preview_dialog_title">Náhled souboru</string>
+    <string name="folder_label">Složka</string>
+    <string name="add_folder_shortcut_title">Přidat zkratku složky</string>
+    <string name="add_current_folder_shortcut">Přidat aktuální složku</string>
+    <string name="remove_folder_shortcut">Odebrat zkratku</string>
+    <string name="pick_external_folder_system">Systémový výběr (SD / USB)</string>
+    <string name="shortcut_added_message">Zkratka přidána: %1$s</string>
+    <string name="shortcut_removed_message">Zkratka odebrána: %1$s</string>
+    <string name="filter_scope_label">Rozsah vyhledávání</string>
+    <string name="scope_whole_storage">Celé úložiště</string>
+    <string name="scope_current_folder">Tato složka</string>
+    <string name="showing_whole_storage_results">Zobrazeno %1$d výsledků z celého úložiště</string>
+    <string name="reset_zoom">Obnovit přiblížení</string>
+    <string name="no_subfolders_label">V této složce nejsou žádné podsložky</string>
 </resources>

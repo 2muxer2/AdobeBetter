@@ -26,12 +26,18 @@ enum class NameMatchMode {
     EXACT
 }
 
+enum class FilterScope {
+    WHOLE_STORAGE,
+    CURRENT_FOLDER
+}
+
 data class FileFilterState(
     val typeFilter: TypeFilter = TypeFilter.ALL,
     val dateFilter: DateFilter = DateFilter.ANY,
     val sizeFilter: SizeFilter = SizeFilter.ANY,
     val nameFilter: String = "",
-    val nameMatchMode: NameMatchMode = NameMatchMode.CONTAINS
+    val nameMatchMode: NameMatchMode = NameMatchMode.CONTAINS,
+    val scope: FilterScope = FilterScope.WHOLE_STORAGE
 ) {
     val activeFilterCount: Int
         get() {

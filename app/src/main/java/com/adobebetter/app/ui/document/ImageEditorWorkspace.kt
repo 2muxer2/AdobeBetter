@@ -6,7 +6,12 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -33,6 +38,8 @@ import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Flip
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -46,24 +53,33 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.adobebetter.app.R
 import com.adobebetter.app.data.model.ImageEditState
@@ -71,6 +87,9 @@ import com.adobebetter.app.data.model.ImageTextOverlay
 import com.adobebetter.app.data.model.NormalizedPoint
 import com.adobebetter.app.data.model.NormalizedRect
 import com.adobebetter.app.engine.image.ImageEditEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private enum class ImageEditorTab {
@@ -100,19 +119,78 @@ fun ImageEditorWorkspace(
     var showAddTextDialog by remember { mutableStateOf(false) }
     val livePoints = remember { mutableStateListOf<NormalizedPoint>() }
 
-    val previewBitmap = remember(sourceBitmap, editState) {
+    var previewBitmap by remember(sourceBitmap) { mutableStateOf<Bitmap?>(sourceBitmap) }
+    LaunchedEffect(sourceBitmap, editState) {
         if (sourceBitmap != null && !sourceBitmap.isRecycled) {
-            imageEditEngine.renderEditedBitmap(sourceBitmap, editState)
-        } else null
+            val rendered = withContext(Dispatchers.Default) {
+                imageEditEngine.renderEditedBitmap(sourceBitmap, editState)
+            }
+            previewBitmap = rendered
+        } else {
+            previewBitmap = null
+        }
     }
 
+    var localZoom by remember { mutableFloatStateOf(1.0f) }
+    var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+
+    val latestActiveTab by rememberUpdatedState(activeTab)
+    val latestViewportSize by rememberUpdatedState(viewportSize)
+
     Column(modifier = Modifier.fillMaxSize()) {
-        // Preview Canvas
+        // Preview Canvas with smooth 60fps GPU pinch/pan/double-tap zoom
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+                .clipToBounds()
+                .onSizeChanged { viewportSize = it }
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            if (latestActiveTab != ImageEditorTab.DRAW) {
+                                if (localZoom > 1.15f) {
+                                    localZoom = 1.0f
+                                    panOffset = Offset.Zero
+                                } else {
+                                    localZoom = 2.4f
+                                }
+                            }
+                        }
+                    )
+                }
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        var wasPinching = false
+                        do {
+                            val event = awaitPointerEvent()
+                            if (latestActiveTab == ImageEditorTab.DRAW) continue
+                            val pressedCount = event.changes.count { it.pressed }
+                            if (pressedCount >= 2) {
+                                wasPinching = true
+                                val zoomChange = event.calculateZoom()
+                                val panChange = event.calculatePan()
+                                val nextZoom = (localZoom * zoomChange).coerceIn(1.0f, 5.0f)
+                                localZoom = nextZoom
+                                panOffset = clampImagePan(panOffset + panChange, nextZoom, latestViewportSize)
+                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                            } else if (!wasPinching && pressedCount == 1 && localZoom > 1.02f) {
+                                val change = event.changes.first()
+                                val drag = change.position - change.previousPosition
+                                if (drag != Offset.Zero) {
+                                    val next = clampImagePan(panOffset + drag, localZoom, latestViewportSize)
+                                    if (abs(next.x - panOffset.x) > 0.25f || abs(next.y - panOffset.y) > 0.25f) {
+                                        panOffset = next
+                                        change.consume()
+                                    }
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
+                    }
+                }
                 .padding(12.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -123,6 +201,12 @@ fun ImageEditorWorkspace(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(aspect.coerceIn(0.35f, 2.5f))
+                        .graphicsLayer {
+                            scaleX = localZoom
+                            scaleY = localZoom
+                            translationX = panOffset.x
+                            translationY = panOffset.y
+                        }
                         .then(
                             if (activeTab == ImageEditorTab.DRAW) {
                                 Modifier.pointerInput(Unit) {
@@ -202,6 +286,48 @@ fun ImageEditorWorkspace(
                                 style = Stroke(width = 8f, cap = StrokeCap.Round, join = StrokeJoin.Round)
                             )
                         }
+                    }
+                }
+            }
+
+            // Compact zoom pill
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                tonalElevation = 4.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 4.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    IconButton(
+                        onClick = {
+                            localZoom = (localZoom - 0.25f).coerceIn(1.0f, 5.0f)
+                            panOffset = clampImagePan(panOffset, localZoom, viewportSize)
+                        },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(Icons.Default.ZoomOut, null, modifier = Modifier.size(16.dp))
+                    }
+                    Text(
+                        text = stringResource(R.string.zoom_percent, (localZoom * 100).roundToInt()),
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.clickable {
+                            localZoom = 1.0f
+                            panOffset = Offset.Zero
+                        }
+                    )
+                    IconButton(
+                        onClick = {
+                            localZoom = (localZoom + 0.25f).coerceIn(1.0f, 5.0f)
+                            panOffset = clampImagePan(panOffset, localZoom, viewportSize)
+                        },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(Icons.Default.ZoomIn, null, modifier = Modifier.size(16.dp))
                     }
                 }
             }
@@ -458,4 +584,14 @@ fun ImageEditorWorkspace(
             }
         )
     }
+}
+
+private fun clampImagePan(raw: Offset, zoom: Float, viewport: IntSize): Offset {
+    if (zoom <= 1.02f || viewport.width <= 0 || viewport.height <= 0) return Offset.Zero
+    val maxPanX = (viewport.width * (zoom - 1f) / 2f).coerceAtLeast(0f)
+    val maxPanY = (viewport.height * (zoom - 1f) / 2f).coerceAtLeast(0f)
+    return Offset(
+        x = raw.x.coerceIn(-maxPanX, maxPanX),
+        y = raw.y.coerceIn(-maxPanY, maxPanY)
+    )
 }

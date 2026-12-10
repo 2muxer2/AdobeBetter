@@ -11,6 +11,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.adobebetter.app.AdobeBetterApp
 import com.adobebetter.app.BuildConfig
+import com.adobebetter.app.R
 import com.adobebetter.app.data.db.BookmarkedFolderEntity
 import com.adobebetter.app.data.db.FileSettingsEntity
 import com.adobebetter.app.data.model.AppLanguage
@@ -21,6 +22,7 @@ import com.adobebetter.app.data.model.DocumentFileItem
 import com.adobebetter.app.data.model.EffectiveFileSettings
 import com.adobebetter.app.data.model.FileFilterMatcher
 import com.adobebetter.app.data.model.FileFilterState
+import com.adobebetter.app.data.model.FilterScope
 import com.adobebetter.app.data.model.NameMatchMode
 import com.adobebetter.app.data.model.SizeFilter
 import com.adobebetter.app.data.model.SortOrder
@@ -99,8 +101,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _fileFilterState = MutableStateFlow(FileFilterState())
     val fileFilterState: StateFlow<FileFilterState> = _fileFilterState
 
-    private val _isLoading = MutableStateFlow(false)
-    val isLoading: StateFlow<Boolean> = _isLoading
+    private val _isFolderLoading = MutableStateFlow(false)
+    private val _isAllFilesLoading = MutableStateFlow(false)
+
+    val isShowingWholeStorageFilterResults: StateFlow<Boolean> = combine(
+        _selectedTab,
+        _fileFilterState,
+        _searchQuery
+    ) { tab, filter, query ->
+        tab == MainTab.FOLDERS &&
+            filter.scope == FilterScope.WHOLE_STORAGE &&
+            (filter.hasActiveFilters || query.isNotBlank())
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    val isLoading: StateFlow<Boolean> = combine(
+        _selectedTab,
+        _isFolderLoading,
+        _isAllFilesLoading,
+        isShowingWholeStorageFilterResults
+    ) { tab, folderLoading, allLoading, wholeStorageActive ->
+        when (tab) {
+            MainTab.FOLDERS -> if (wholeStorageActive) allLoading else folderLoading
+            MainTab.ALL_FILES, MainTab.FAVORITES -> allLoading
+            MainTab.SETTINGS -> false
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    val isCurrentFolderBookmarked: StateFlow<Boolean> = combine(
+        _currentFolderPath,
+        bookmarkedFolders
+    ) { path, bookmarks ->
+        val canonical = FileDeduplicator.canonicalizePath(path)
+        bookmarks.any { it.uriOrPath == path || it.uriOrPath == canonical }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private val _isCheckingDuplicates = MutableStateFlow(false)
     val isCheckingDuplicates: StateFlow<Boolean> = _isCheckingDuplicates
@@ -126,6 +159,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val statusMessage: StateFlow<String?> = _statusMessage
 
     private var scanJob: Job? = null
+    private var folderLoadJob: Job? = null
 
     private val filterControlsFlow = combine(
         _searchQuery,
@@ -137,12 +171,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val folderItems: StateFlow<List<DocumentFileItem>> = combine(
         _folderRawItems,
+        _allScannedItems,
         allFileSettingsMap,
         globalSettings,
         filterControlsFlow
-    ) { raw, settingsMap, global, (query, filter, dupAnalysis) ->
+    ) { raw, allScanned, settingsMap, global, (query, filter, dupAnalysis) ->
+        val useWholeStorage = filter.scope == FilterScope.WHOLE_STORAGE &&
+            (filter.hasActiveFilters || query.isNotBlank())
+        val source = if (useWholeStorage) {
+            if (allScanned.isNotEmpty()) allScanned else raw
+        } else {
+            raw
+        }
         applyDecorationsAndFilter(
-            items = raw,
+            items = source,
             settingsMap = settingsMap,
             global = global,
             query = query,
@@ -239,10 +281,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshCurrentFolder() {
-        viewModelScope.launch {
-            _isLoading.value = true
-            val path = _currentFolderPath.value
-            val isSaf = _currentFolderIsSaf.value
+        folderLoadJob?.cancel()
+        val path = _currentFolderPath.value
+        val isSaf = _currentFolderIsSaf.value
+        if (!isSaf) {
+            val cached = fileRepository.getCachedDirectory(path)
+            if (cached != null) {
+                _folderRawItems.value = cached
+                _isFolderLoading.value = false
+            } else {
+                _folderRawItems.value = emptyList()
+                _isFolderLoading.value = true
+            }
+        } else {
+            _folderRawItems.value = emptyList()
+            _isFolderLoading.value = true
+        }
+        folderLoadJob = viewModelScope.launch {
             val global = settingsRepository.globalSettingsFlow.first()
             val settingsMap = allFileSettingsMap.value
             val listed = if (isSaf) {
@@ -250,21 +305,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 fileRepository.listDirectory(path, settingsMap, global)
             }
-            _folderRawItems.value = listed
-            _isLoading.value = false
+            if (_currentFolderPath.value == path && _currentFolderIsSaf.value == isSaf) {
+                _folderRawItems.value = listed
+                _isFolderLoading.value = false
+
+                if (!isSaf) {
+                    val subfolderPaths = listed.filter { it.isDirectory }.map { it.canonicalPath }
+                    if (subfolderPaths.isNotEmpty()) {
+                        val counts = fileRepository.computeSubfolderCounts(subfolderPaths)
+                        if (_currentFolderPath.value == path && !_currentFolderIsSaf.value) {
+                            _folderRawItems.value = _folderRawItems.value.map { item ->
+                                if (item.isDirectory) {
+                                    val cnt = counts[item.canonicalPath]
+                                    if (cnt != null) item.copy(childCount = cnt) else item
+                                } else {
+                                    item
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
     fun refreshAllFilesScan() {
         scanJob?.cancel()
         scanJob = viewModelScope.launch {
-            _isLoading.value = true
+            _isAllFilesLoading.value = true
             val global = settingsRepository.globalSettingsFlow.first()
             val settingsMap = allFileSettingsMap.value
             // Phase 1: Fast file discovery (MediaStore + all volumes + recursive SAF)
             val discovered = fileRepository.discoverAllSupportedFiles(settingsMap, global)
             _allScannedItems.value = discovered
-            _isLoading.value = false
+            _isAllFilesLoading.value = false
 
             // Phase 2: Asynchronous duplicate analysis (grouped by byte size, SHA-256 cached in Room)
             _isCheckingDuplicates.value = true
@@ -286,6 +360,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setTypeFilter(filter: TypeFilter) {
         _fileFilterState.value = _fileFilterState.value.copy(typeFilter = filter)
+    }
+
+    fun setFilterScope(scope: FilterScope) {
+        _fileFilterState.value = _fileFilterState.value.copy(scope = scope)
     }
 
     fun updateFileFilter(transform: (FileFilterState) -> FileFilterState) {
@@ -409,18 +487,91 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun getMountedStorageRoots(): List<StorageRootShortcut> = fileRepository.getAllMountedStorageRoots()
+
+    suspend fun listSubdirectories(path: String): List<File> = fileRepository.listSubdirectoriesFast(path)
+
     fun addSafFolder(uri: Uri) {
         viewModelScope.launch {
             val entity = fileRepository.addBookmarkedFolder(uri)
+            _statusMessage.value = getApplication<Application>().getString(
+                R.string.shortcut_added_message,
+                entity.displayName
+            )
             navigateToFolder(entity.uriOrPath, isSafUri = true)
             refreshAllFilesScan()
         }
     }
 
+    fun addLocalFolderShortcut(folderPath: String, navigateAfterAdd: Boolean = true) {
+        viewModelScope.launch {
+            val entity = fileRepository.addLocalFolderBookmark(folderPath)
+            _statusMessage.value = getApplication<Application>().getString(
+                R.string.shortcut_added_message,
+                entity.displayName
+            )
+            if (navigateAfterAdd) {
+                navigateToFolder(entity.uriOrPath, isSafUri = false)
+            }
+        }
+    }
+
+    fun toggleCurrentFolderShortcut() {
+        val path = _currentFolderPath.value
+        val isSaf = _currentFolderIsSaf.value
+        val canonical = if (isSaf) path else FileDeduplicator.canonicalizePath(path)
+        val existing = bookmarkedFolders.value.firstOrNull {
+            it.uriOrPath == path || it.uriOrPath == canonical
+        }
+        viewModelScope.launch {
+            if (existing != null) {
+                fileRepository.removeBookmarkedFolder(existing.uriOrPath)
+                _statusMessage.value = getApplication<Application>().getString(
+                    R.string.shortcut_removed_message,
+                    existing.displayName
+                )
+            } else if (!isSaf) {
+                val entity = fileRepository.addLocalFolderBookmark(canonical)
+                _statusMessage.value = getApplication<Application>().getString(
+                    R.string.shortcut_added_message,
+                    entity.displayName
+                )
+            }
+        }
+    }
+
+    fun toggleFolderItemShortcut(item: DocumentFileItem) {
+        if (!item.isDirectory || item.isSafUri) return
+        val canonical = FileDeduplicator.canonicalizePath(item.canonicalPath)
+        val existing = bookmarkedFolders.value.firstOrNull { it.uriOrPath == canonical }
+        viewModelScope.launch {
+            if (existing != null) {
+                fileRepository.removeBookmarkedFolder(existing.uriOrPath)
+                _statusMessage.value = getApplication<Application>().getString(
+                    R.string.shortcut_removed_message,
+                    existing.displayName
+                )
+            } else {
+                val entity = fileRepository.addLocalFolderBookmark(canonical)
+                _statusMessage.value = getApplication<Application>().getString(
+                    R.string.shortcut_added_message,
+                    entity.displayName
+                )
+            }
+        }
+    }
+
     fun removeBookmarkedFolder(uriOrPath: String) {
         viewModelScope.launch {
+            val removed = bookmarkedFolders.value.firstOrNull { it.uriOrPath == uriOrPath }
             fileRepository.removeBookmarkedFolder(uriOrPath)
-            if (_currentFolderPath.value == uriOrPath) {
+            if (removed != null) {
+                _statusMessage.value = getApplication<Application>().getString(
+                    R.string.shortcut_removed_message,
+                    removed.displayName
+                )
+            }
+            if (_currentFolderIsSaf.value && _currentFolderPath.value == uriOrPath) {
                 navigateToFolder(fileRepository.getPrimaryStoragePath(), isSafUri = false)
             }
         }

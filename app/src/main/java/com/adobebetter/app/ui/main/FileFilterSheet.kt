@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import com.adobebetter.app.R
 import com.adobebetter.app.data.model.DateFilter
 import com.adobebetter.app.data.model.FileFilterState
+import com.adobebetter.app.data.model.FilterScope
 import com.adobebetter.app.data.model.NameMatchMode
 import com.adobebetter.app.data.model.SizeFilter
 import com.adobebetter.app.data.model.TypeFilter
@@ -148,6 +149,26 @@ fun FileFilterSheet(
                         }
                     )
                 }
+            }
+
+            // Filter scope (Whole Storage vs This Folder)
+            Text(
+                text = stringResource(R.string.filter_scope_label),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = draft.scope == FilterScope.WHOLE_STORAGE,
+                    onClick = { draft = draft.copy(scope = FilterScope.WHOLE_STORAGE) },
+                    label = { Text(stringResource(R.string.scope_whole_storage)) }
+                )
+                FilterChip(
+                    selected = draft.scope == FilterScope.CURRENT_FOLDER,
+                    onClick = { draft = draft.copy(scope = FilterScope.CURRENT_FOLDER) },
+                    label = { Text(stringResource(R.string.scope_current_folder)) }
+                )
             }
 
             HorizontalDivider()

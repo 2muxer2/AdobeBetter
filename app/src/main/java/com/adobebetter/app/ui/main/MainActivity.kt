@@ -74,6 +74,8 @@ class MainActivity : AppCompatActivity() {
             val bookmarkedFolders by viewModel.bookmarkedFolders.collectAsStateWithLifecycle()
             val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
             val fileFilterState by viewModel.fileFilterState.collectAsStateWithLifecycle()
+            val isShowingWholeStorageFilterResults by viewModel.isShowingWholeStorageFilterResults.collectAsStateWithLifecycle()
+            val isCurrentFolderBookmarked by viewModel.isCurrentFolderBookmarked.collectAsStateWithLifecycle()
             val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
             val isCheckingDuplicates by viewModel.isCheckingDuplicates.collectAsStateWithLifecycle()
             val hasAllFilesAccess by viewModel.hasAllFilesAccess.collectAsStateWithLifecycle()
@@ -86,6 +88,7 @@ class MainActivity : AppCompatActivity() {
             var fileSettingsTarget by remember { mutableStateOf<DocumentFileItem?>(null) }
             var showDuplicatesDialog by remember { mutableStateOf(false) }
             var showFilterSheet by remember { mutableStateOf(false) }
+            var showFolderShortcutDialog by remember { mutableStateOf(false) }
             var fileDuplicateTargetItem by remember { mutableStateOf<DocumentFileItem?>(null) }
             val snackbarHostState = remember { SnackbarHostState() }
             val scope = rememberCoroutineScope()
@@ -240,6 +243,8 @@ class MainActivity : AppCompatActivity() {
                                 globalSettings = globalSettings,
                                 searchQuery = searchQuery,
                                 fileFilterState = fileFilterState,
+                                isShowingWholeStorageFilterResults = isShowingWholeStorageFilterResults,
+                                isCurrentFolderBookmarked = isCurrentFolderBookmarked,
                                 isLoading = isLoading,
                                 isCheckingDuplicates = isCheckingDuplicates,
                                 hasAllFilesAccess = hasAllFilesAccess,
@@ -247,6 +252,7 @@ class MainActivity : AppCompatActivity() {
                                 thumbnailEngine = viewModel.thumbnailEngine,
                                 onSearchChange = viewModel::setSearchQuery,
                                 onTypeFilterChange = viewModel::setTypeFilter,
+                                onSetFilterScope = viewModel::setFilterScope,
                                 onUpdateFileFilter = viewModel::updateFileFilter,
                                 onClearExtraFilters = viewModel::clearExtraFilters,
                                 onOpenFilterSheet = { showFilterSheet = true },
@@ -258,7 +264,10 @@ class MainActivity : AppCompatActivity() {
                                 },
                                 onNavigateUp = { viewModel.navigateUp() },
                                 onCreateFolder = viewModel::createFolder,
-                                onAddSafFolder = { safFolderLauncher.launch(null) },
+                                onAddFolderShortcut = { showFolderShortcutDialog = true },
+                                onToggleCurrentFolderShortcut = viewModel::toggleCurrentFolderShortcut,
+                                onToggleFolderItemShortcut = viewModel::toggleFolderItemShortcut,
+                                onRemoveBookmarkedFolder = viewModel::removeBookmarkedFolder,
                                 onOpenSafFile = {
                                     safFileLauncher.launch(arrayOf("application/pdf", "image/*", "text/*"))
                                 },
@@ -335,6 +344,22 @@ class MainActivity : AppCompatActivity() {
                         onApply = { updated -> viewModel.updateFileFilter { updated } },
                         onClear = viewModel::clearAllFilters,
                         onDismiss = { showFilterSheet = false }
+                    )
+                }
+
+                if (showFolderShortcutDialog) {
+                    val bookmarkedSet = remember(bookmarkedFolders) {
+                        bookmarkedFolders.map { FileDeduplicator.canonicalizePath(it.uriOrPath) }.toSet()
+                    }
+                    FolderShortcutDialog(
+                        initialFolderPath = currentFolderPath,
+                        storageRoots = remember { viewModel.getMountedStorageRoots() },
+                        bookmarkedPaths = bookmarkedSet,
+                        listSubdirectories = viewModel::listSubdirectories,
+                        onAddShortcut = { path -> viewModel.addLocalFolderShortcut(path, navigateAfterAdd = true) },
+                        onRemoveShortcut = viewModel::removeBookmarkedFolder,
+                        onPickExternalSystem = { safFolderLauncher.launch(null) },
+                        onDismiss = { showFolderShortcutDialog = false }
                     )
                 }
 

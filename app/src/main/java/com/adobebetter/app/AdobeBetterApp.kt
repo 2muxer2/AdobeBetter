@@ -11,6 +11,7 @@ import com.adobebetter.app.engine.pdf.PdfEditEngine
 import com.adobebetter.app.engine.pdf.PdfImageExtractor
 import com.adobebetter.app.engine.pdf.PdfTextExtractor
 import com.adobebetter.app.engine.thumbnail.ThumbnailEngine
+import com.adobebetter.app.engine.translate.DocumentTranslationEngine
 import com.adobebetter.app.updater.GitHubUpdateManager
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 
@@ -34,6 +35,7 @@ class AppContainer(application: Application) {
     val pdfEditEngine: PdfEditEngine by lazy { PdfEditEngine(application) }
     val imageEditEngine: ImageEditEngine by lazy { ImageEditEngine(application) }
     val documentExportEngine: DocumentExportEngine by lazy { DocumentExportEngine(application) }
+    val translationEngine: DocumentTranslationEngine by lazy { DocumentTranslationEngine(application) }
     val updateManager: GitHubUpdateManager by lazy { GitHubUpdateManager(application) }
 }
 

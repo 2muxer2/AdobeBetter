@@ -18,6 +18,7 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.FindReplace
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -49,6 +50,7 @@ fun TextEditorWorkspace(
     canRedo: Boolean,
     onTextChange: (String) -> Unit,
     onReplaceAll: (String, String) -> Unit,
+    onOpenTranslateDialog: () -> Unit = {},
     onUndo: () -> Unit,
     onRedo: () -> Unit
 ) {
@@ -134,6 +136,9 @@ fun TextEditorWorkspace(
                 }
                 IconButton(onClick = { showFindReplace = !showFindReplace }) {
                     Icon(Icons.Default.FindReplace, stringResource(R.string.search))
+                }
+                IconButton(onClick = onOpenTranslateDialog) {
+                    Icon(Icons.Default.Translate, stringResource(R.string.translate_action))
                 }
                 IconButton(onClick = { fontSizeSp = (fontSizeSp - 1.5f).coerceAtLeast(10f) }) {
                     Icon(Icons.Default.Remove, null)

@@ -8,10 +8,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
@@ -73,10 +72,12 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -88,8 +89,8 @@ import com.adobebetter.app.data.model.NormalizedPoint
 import com.adobebetter.app.data.model.NormalizedRect
 import com.adobebetter.app.engine.image.ImageEditEngine
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private enum class ImageEditorTab {
@@ -121,86 +122,146 @@ fun ImageEditorWorkspace(
 
     var previewBitmap by remember(sourceBitmap) { mutableStateOf<Bitmap?>(sourceBitmap) }
     LaunchedEffect(sourceBitmap, editState) {
-        if (sourceBitmap != null && !sourceBitmap.isRecycled) {
+        if (sourceBitmap == null || sourceBitmap.isRecycled) {
+            previewBitmap = null
+        } else if (!editState.isDirty) {
+            previewBitmap = sourceBitmap
+        } else {
+            if (previewBitmap !== sourceBitmap) {
+                delay(35)
+            }
             val rendered = withContext(Dispatchers.Default) {
                 imageEditEngine.renderEditedBitmap(sourceBitmap, editState)
             }
             previewBitmap = rendered
-        } else {
-            previewBitmap = null
         }
     }
 
     var localZoom by remember { mutableFloatStateOf(1.0f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    var contentFitSize by remember { mutableStateOf(IntSize.Zero) }
 
     val latestActiveTab by rememberUpdatedState(activeTab)
     val latestViewportSize by rememberUpdatedState(viewportSize)
+    val latestContentSize by rememberUpdatedState(contentFitSize)
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Preview Canvas with smooth 60fps GPU pinch/pan/double-tap zoom
-        Box(
+        // Preview Canvas with smooth 60fps GPU focal-point pinch, pan, and double-tap zoom
+        BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
                 .clipToBounds()
-                .onSizeChanged { viewportSize = it }
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onDoubleTap = {
-                            if (latestActiveTab != ImageEditorTab.DRAW) {
-                                if (localZoom > 1.15f) {
-                                    localZoom = 1.0f
-                                    panOffset = Offset.Zero
-                                } else {
-                                    localZoom = 2.4f
-                                }
-                            }
-                        }
-                    )
+                .padding(12.dp)
+                .onSizeChanged {
+                    viewportSize = it
+                    panOffset = ZoomMath.clampZoomPan(panOffset, localZoom, it, contentFitSize)
                 }
                 .pointerInput(Unit) {
+                    var lastTapTimeMs = 0L
+                    var lastTapPos = Offset.Zero
+                    val touchSlop = viewConfiguration.touchSlop
+
                     awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false)
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                         var wasPinching = false
+                        var didDrag = false
+                        var totalMove = Offset.Zero
+                        var upPos = down.position
+
                         do {
-                            val event = awaitPointerEvent()
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
                             if (latestActiveTab == ImageEditorTab.DRAW) continue
-                            val pressedCount = event.changes.count { it.pressed }
-                            if (pressedCount >= 2) {
+
+                            val pressed = event.changes.filter { it.pressed }
+                            if (pressed.size >= 2) {
                                 wasPinching = true
                                 val zoomChange = event.calculateZoom()
                                 val panChange = event.calculatePan()
-                                val nextZoom = (localZoom * zoomChange).coerceIn(1.0f, 5.0f)
+                                val centroid = event.calculateCentroid(useCurrent = true)
+                                val (nextZoom, nextPan) = ZoomMath.applyFocalPinchStep(
+                                    currentZoom = localZoom,
+                                    currentPan = panOffset,
+                                    zoomChange = zoomChange,
+                                    panChange = panChange,
+                                    centroid = centroid,
+                                    viewport = latestViewportSize,
+                                    minZoom = ZoomMath.MIN_IMAGE_ZOOM,
+                                    maxZoom = ZoomMath.MAX_IMAGE_ZOOM,
+                                    contentSize = latestContentSize
+                                )
                                 localZoom = nextZoom
-                                panOffset = clampImagePan(panOffset + panChange, nextZoom, latestViewportSize)
+                                panOffset = nextPan
                                 event.changes.forEach { if (it.positionChanged()) it.consume() }
-                            } else if (!wasPinching && pressedCount == 1 && localZoom > 1.02f) {
-                                val change = event.changes.first()
-                                val drag = change.position - change.previousPosition
-                                if (drag != Offset.Zero) {
-                                    val next = clampImagePan(panOffset + drag, localZoom, latestViewportSize)
-                                    if (abs(next.x - panOffset.x) > 0.25f || abs(next.y - panOffset.y) > 0.25f) {
-                                        panOffset = next
-                                        change.consume()
-                                    }
+                            } else if (!wasPinching && pressed.size == 1) {
+                                val active = pressed[0]
+                                upPos = active.position
+                                val drag = active.position - active.previousPosition
+                                if (!ZoomMath.isFiniteOffset(drag)) continue
+                                totalMove += drag
+                                if (!didDrag && totalMove.getDistance() > touchSlop) {
+                                    didDrag = true
                                 }
+                                if (didDrag && localZoom > 1.02f && drag != Offset.Zero) {
+                                    panOffset = ZoomMath.clampZoomPan(
+                                        rawPan = panOffset + drag,
+                                        zoom = localZoom,
+                                        viewport = latestViewportSize,
+                                        contentSize = latestContentSize
+                                    )
+                                    active.consume()
+                                }
+                            } else {
+                                event.changes.firstOrNull()?.let { upPos = it.position }
                             }
                         } while (event.changes.any { it.pressed })
+
+                        if (!wasPinching && !didDrag && latestActiveTab != ImageEditorTab.DRAW) {
+                            val now = android.os.SystemClock.uptimeMillis()
+                            val dist = (upPos - lastTapPos).getDistance()
+                            if (now - lastTapTimeMs <= 300L && dist <= touchSlop * 4.5f) {
+                                val (nextZoom, nextPan) = ZoomMath.applyDoubleTapZoom(
+                                    currentZoom = localZoom,
+                                    currentPan = panOffset,
+                                    tapPosition = upPos,
+                                    viewport = latestViewportSize,
+                                    targetZoom = 2.5f,
+                                    contentSize = latestContentSize
+                                )
+                                localZoom = nextZoom
+                                panOffset = nextPan
+                                lastTapTimeMs = 0L
+                            } else {
+                                lastTapTimeMs = now
+                                lastTapPos = upPos
+                            }
+                        }
                     }
-                }
-                .padding(12.dp),
+                },
             contentAlignment = Alignment.Center
         ) {
             val bmp = previewBitmap
+            val density = LocalDensity.current
             if (bmp != null && !bmp.isRecycled) {
-                val aspect = bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()
-                BoxWithConstraints(
+                val fitted = remember(bmp.width, bmp.height, constraints.maxWidth, constraints.maxHeight) {
+                    ZoomMath.fitBitmapSizePx(
+                        bitmapW = bmp.width,
+                        bitmapH = bmp.height,
+                        maxW = constraints.maxWidth.toFloat(),
+                        maxH = constraints.maxHeight.toFloat()
+                    )
+                }
+                contentFitSize = fitted
+                val boxW = fitted.width.toFloat().coerceAtLeast(1f)
+                val boxH = fitted.height.toFloat().coerceAtLeast(1f)
+                val boxWDp = with(density) { fitted.width.toDp() }
+                val boxHDp = with(density) { fitted.height.toDp() }
+
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(aspect.coerceIn(0.35f, 2.5f))
+                        .size(boxWDp, boxHDp)
                         .graphicsLayer {
                             scaleX = localZoom
                             scaleY = localZoom
@@ -241,9 +302,6 @@ fun ImageEditorWorkspace(
                             } else Modifier
                         )
                 ) {
-                    val boxW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-                    val boxH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-
                     Image(
                         bitmap = bmp.asImageBitmap(),
                         contentDescription = null,
@@ -305,8 +363,8 @@ fun ImageEditorWorkspace(
                 ) {
                     IconButton(
                         onClick = {
-                            localZoom = (localZoom - 0.25f).coerceIn(1.0f, 5.0f)
-                            panOffset = clampImagePan(panOffset, localZoom, viewportSize)
+                            localZoom = (localZoom - 0.25f).coerceIn(ZoomMath.MIN_IMAGE_ZOOM, ZoomMath.MAX_IMAGE_ZOOM)
+                            panOffset = ZoomMath.clampZoomPan(panOffset, localZoom, viewportSize, contentFitSize)
                         },
                         modifier = Modifier.size(28.dp)
                     ) {
@@ -322,8 +380,8 @@ fun ImageEditorWorkspace(
                     )
                     IconButton(
                         onClick = {
-                            localZoom = (localZoom + 0.25f).coerceIn(1.0f, 5.0f)
-                            panOffset = clampImagePan(panOffset, localZoom, viewportSize)
+                            localZoom = (localZoom + 0.25f).coerceIn(ZoomMath.MIN_IMAGE_ZOOM, ZoomMath.MAX_IMAGE_ZOOM)
+                            panOffset = ZoomMath.clampZoomPan(panOffset, localZoom, viewportSize, contentFitSize)
                         },
                         modifier = Modifier.size(28.dp)
                     ) {
@@ -584,14 +642,4 @@ fun ImageEditorWorkspace(
             }
         )
     }
-}
-
-private fun clampImagePan(raw: Offset, zoom: Float, viewport: IntSize): Offset {
-    if (zoom <= 1.02f || viewport.width <= 0 || viewport.height <= 0) return Offset.Zero
-    val maxPanX = (viewport.width * (zoom - 1f) / 2f).coerceAtLeast(0f)
-    val maxPanY = (viewport.height * (zoom - 1f) / 2f).coerceAtLeast(0f)
-    return Offset(
-        x = raw.x.coerceIn(-maxPanX, maxPanX),
-        y = raw.y.coerceIn(-maxPanY, maxPanY)
-    )
 }

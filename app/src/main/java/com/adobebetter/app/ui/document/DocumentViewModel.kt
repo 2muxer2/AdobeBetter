@@ -8,6 +8,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.adobebetter.app.AdobeBetterApp
+import com.adobebetter.app.R
 import com.adobebetter.app.data.model.DocumentFileItem
 import com.adobebetter.app.data.model.DocumentType
 import com.adobebetter.app.data.model.EffectiveFileSettings
@@ -28,10 +29,18 @@ import com.adobebetter.app.data.model.SaveBehavior
 import com.adobebetter.app.engine.pdf.PdfOpenResult
 import com.adobebetter.app.engine.pdf.PdfRenderEngine
 import com.adobebetter.app.engine.pdf.PdfSearchMatch
+import com.adobebetter.app.engine.translate.AbbreviationProcessor
+import com.adobebetter.app.engine.translate.DetectedLanguageInfo
+import com.adobebetter.app.engine.translate.DocumentTranslationSummary
+import com.adobebetter.app.engine.translate.PdfTranslationScope
+import com.adobebetter.app.engine.translate.TranslationLanguage
+import com.adobebetter.app.engine.translate.TranslationProgressState
 import com.adobebetter.app.windows.OpenDocumentWindow
 import com.adobebetter.app.windows.OpenWindowsRegistry
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -74,6 +83,7 @@ class DocumentViewModel(application: Application) : AndroidViewModel(application
     val pdfEditEngine = container.pdfEditEngine
     val imageEditEngine = container.imageEditEngine
     val exportEngine = container.documentExportEngine
+    val translationEngine = container.translationEngine
 
     private val _documentItem = MutableStateFlow<DocumentFileItem?>(null)
     val documentItem: StateFlow<DocumentFileItem?> = _documentItem
@@ -95,6 +105,25 @@ class DocumentViewModel(application: Application) : AndroidViewModel(application
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage
+
+    // Translation State
+    private val _detectedLanguage = MutableStateFlow<DetectedLanguageInfo?>(null)
+    val detectedLanguage: StateFlow<DetectedLanguageInfo?> = _detectedLanguage
+
+    private val _isDetectingLanguage = MutableStateFlow(false)
+    val isDetectingLanguage: StateFlow<Boolean> = _isDetectingLanguage
+
+    private val _translationProgress = MutableStateFlow(TranslationProgressState())
+    val translationProgress: StateFlow<TranslationProgressState> = _translationProgress
+
+    private val _hasPendingTranslation = MutableStateFlow(false)
+    val hasPendingTranslation: StateFlow<Boolean> = _hasPendingTranslation
+
+    private val _lastTranslationSummary = MutableStateFlow<DocumentTranslationSummary?>(null)
+    val lastTranslationSummary: StateFlow<DocumentTranslationSummary?> = _lastTranslationSummary
+
+    private var translationJob: Job? = null
+    private var untranslatedTextSnapshot: String? = null
 
     // PDF State
     private val _pdfPasswordRequired = MutableStateFlow(false)
@@ -267,11 +296,11 @@ class DocumentViewModel(application: Application) : AndroidViewModel(application
                 pdfRedoStack.clear()
                 if (eff.rememberPosition && eff.lastPageIndex in 0 until res.pageCount) {
                     _currentPageIndex.value = eff.lastPageIndex
-                    _zoomFactor.value = eff.lastZoomFactor.coerceIn(0.6f, 3.5f)
+                    _zoomFactor.value = eff.lastZoomFactor.takeIf { it.isFinite() }?.coerceIn(0.6f, 4.5f) ?: 1.0f
                 } else {
                     _currentPageIndex.value = 0
                     _zoomFactor.value = if (eff.zoomMode == com.adobebetter.app.data.model.ZoomMode.CUSTOM) {
-                        eff.customZoomFactor
+                        eff.customZoomFactor.coerceIn(0.6f, 4.5f)
                     } else 1.0f
                 }
                 _isLoading.value = false
@@ -359,7 +388,8 @@ class DocumentViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setZoomFactor(zoom: Float) {
-        _zoomFactor.value = zoom.coerceIn(0.6f, 4.0f)
+        val safe = if (zoom.isFinite()) zoom.coerceIn(0.6f, 4.5f) else 1.0f
+        _zoomFactor.value = safe
     }
 
     fun setPdfTool(tool: PdfEditorTool) {
@@ -532,6 +562,305 @@ class DocumentViewModel(application: Application) : AndroidViewModel(application
         }
         _pendingPdfEdits.value = current.copy(imageEdits = updated)
         recomputeDirtyAndUndoFlags()
+    }
+
+    fun resizePdfImageCorner(editId: String, dRightNorm: Float, dBottomNorm: Float) {
+        if (!dRightNorm.isFinite() || !dBottomNorm.isFinite()) return
+        val current = _pendingPdfEdits.value
+        val updated = current.imageEdits.map { edit ->
+            if (edit.id == editId) {
+                val origW = edit.rect.width.coerceAtLeast(0.05f)
+                val origH = edit.rect.height.coerceAtLeast(0.05f)
+                val ratio = (origH / origW).coerceIn(0.15f, 6.0f)
+                val avgDeltaW = (dRightNorm + dBottomNorm / ratio) * 0.5f
+                val maxAvailW = (1f - edit.rect.left).coerceAtLeast(0.08f)
+                val maxAvailH = (1f - edit.rect.top).coerceAtLeast(0.08f)
+                var newW = (origW + avgDeltaW).coerceIn(0.08f, maxAvailW)
+                var newH = newW * ratio
+                if (newH > maxAvailH) {
+                    newH = maxAvailH
+                    newW = (newH / ratio).coerceIn(0.08f, maxAvailW)
+                }
+                edit.copy(
+                    rect = NormalizedRect(
+                        left = edit.rect.left,
+                        top = edit.rect.top,
+                        right = (edit.rect.left + newW).coerceAtMost(1f),
+                        bottom = (edit.rect.top + newH).coerceAtMost(1f)
+                    ).clamped()
+                )
+            } else edit
+        }
+        _pendingPdfEdits.value = current.copy(imageEdits = updated)
+        recomputeDirtyAndUndoFlags()
+    }
+
+    // --- Document Translation ---
+
+    fun detectDocumentLanguage() {
+        val item = _documentItem.value ?: return
+        if (_isDetectingLanguage.value) return
+        viewModelScope.launch {
+            _isDetectingLanguage.value = true
+            try {
+                val sample = when (item.type) {
+                    DocumentType.PDF -> {
+                        val pageIdx = _currentPageIndex.value
+                        val desc = _pendingPdfEdits.value.pageDescriptors?.getOrNull(pageIdx)
+                        val origIdx = desc?.originalPageIndex ?: pageIdx
+                        val pageBlocks = _extractedTextBlocks.value[pageIdx]
+                            ?: pdfTextExtractor.extractTextBlocksForPage(item, origIdx, _pdfPassword.value)
+                        val pageSample = pageBlocks.joinToString(" ") { it.text }.trim()
+                        if (pageSample.length >= 25) pageSample else pdfTextExtractor.extractAllText(item, _pdfPassword.value)
+                    }
+                    DocumentType.TEXT, DocumentType.UNKNOWN -> {
+                        untranslatedTextSnapshot ?: _textContent.value
+                    }
+                    DocumentType.IMAGE -> ""
+                }
+                if (sample.isNotBlank()) {
+                    _detectedLanguage.value = translationEngine.detectLanguage(sample)
+                }
+            } finally {
+                _isDetectingLanguage.value = false
+            }
+        }
+    }
+
+    fun cancelTranslation() {
+        translationJob?.cancel()
+        translationJob = null
+        _translationProgress.value = TranslationProgressState()
+    }
+
+    fun revertTranslation() {
+        val item = _documentItem.value ?: return
+        when (item.type) {
+            DocumentType.PDF -> {
+                val current = _pendingPdfEdits.value
+                val remaining = current.textEdits.filterNot { it.isTranslationOverlay }
+                if (remaining.size != current.textEdits.size) {
+                    pushPdfEdit(current.copy(textEdits = remaining))
+                }
+            }
+            DocumentType.TEXT, DocumentType.UNKNOWN -> {
+                val snapshot = untranslatedTextSnapshot
+                if (snapshot != null) {
+                    updateTextContent(snapshot)
+                }
+            }
+            DocumentType.IMAGE -> Unit
+        }
+        _hasPendingTranslation.value = false
+        _lastTranslationSummary.value = null
+    }
+
+    fun translateDocument(
+        sourceOverride: TranslationLanguage?,
+        targetLanguage: TranslationLanguage,
+        scope: PdfTranslationScope,
+        onCompleted: (() -> Unit)? = null
+    ) {
+        val item = _documentItem.value ?: return
+        translationJob?.cancel()
+        translationJob = viewModelScope.launch {
+            try {
+                _translationProgress.value = TranslationProgressState(
+                    isRunning = true,
+                    currentStep = 0,
+                    totalSteps = 0,
+                    detail = app.getString(R.string.translate_preparing),
+                    detectedSourceCode = sourceOverride?.code ?: _detectedLanguage.value?.code,
+                    targetLanguage = targetLanguage
+                )
+
+                when (item.type) {
+                    DocumentType.PDF -> {
+                        val currentEdits = _pendingPdfEdits.value
+                        val descriptors = currentEdits.pageDescriptors ?: (0 until _pdfPageCount.value).map {
+                            PdfPageDescriptor(originalPageIndex = it)
+                        }
+                        val targetDisplayIndices = if (scope == PdfTranslationScope.CURRENT_PAGE) {
+                            listOf(_currentPageIndex.value.coerceIn(0, descriptors.lastIndex.coerceAtLeast(0)))
+                        } else {
+                            descriptors.indices.toList()
+                        }
+
+                        val pagePairs = targetDisplayIndices.mapNotNull { dispIdx ->
+                            descriptors.getOrNull(dispIdx)?.originalPageIndex?.let { dispIdx to it }
+                        }
+                        val origIndices = pagePairs.map { it.second }.distinct()
+
+                        val imageRectsByOrig = HashMap<Int, List<NormalizedRect>>(origIndices.size)
+                        for (origIdx in origIndices) {
+                            val imgs = pdfImageExtractor.extractImagesForPage(item, origIdx, _pdfPassword.value)
+                            imageRectsByOrig[origIdx] = imgs.mapNotNull { it.normalizedRect }
+                        }
+
+                        val extractedByOrig = pdfTextExtractor.extractLayoutBlocksForPages(
+                            item = item,
+                            pageIndices = origIndices,
+                            imageRectsByPage = imageRectsByOrig,
+                            password = _pdfPassword.value
+                        )
+
+                        data class SegmentRef(val blockIdx: Int, val lineIdx: Int)
+                        val blockMeta = mutableListOf<Triple<Int, Int, ExtractedTextBlock>>()
+                        val preparedBlocks = mutableListOf<com.adobebetter.app.engine.translate.PreparedBlock>()
+                        val flatSegments = mutableListOf<String>()
+                        val segmentRefs = mutableListOf<SegmentRef>()
+
+                        val cachedMapUpdate = _extractedTextBlocks.value.toMutableMap()
+                        for ((dispIdx, origIdx) in pagePairs) {
+                            val blocks = extractedByOrig[origIdx].orEmpty()
+                            cachedMapUpdate[dispIdx] = blocks
+                            for (blk in blocks) {
+                                val blkIndex = blockMeta.size
+                                blockMeta.add(Triple(dispIdx, origIdx, blk))
+                                val prep = AbbreviationProcessor.preparePdfBlock(blk.text)
+                                preparedBlocks.add(prep)
+                                prep.lines.forEachIndexed { lineIdx, seg ->
+                                    if (AbbreviationProcessor.isTranslatableText(seg.coreText)) {
+                                        flatSegments.add(seg.coreText)
+                                        segmentRefs.add(SegmentRef(blkIndex, lineIdx))
+                                    }
+                                }
+                            }
+                        }
+                        _extractedTextBlocks.value = cachedMapUpdate
+
+                        if (flatSegments.isEmpty()) {
+                            _errorMessage.value = app.getString(R.string.translate_no_text_found)
+                            _translationProgress.value = TranslationProgressState()
+                            return@launch
+                        }
+
+                        val (translatedFlat, metaPair) = translationEngine.translateBatch(
+                            segments = flatSegments,
+                            sourceLangCode = sourceOverride?.code,
+                            targetLang = targetLanguage,
+                            onProgress = { done, total ->
+                                _translationProgress.value = TranslationProgressState(
+                                    isRunning = true,
+                                    currentStep = done,
+                                    totalSteps = total,
+                                    detail = app.getString(R.string.translate_progress_segments, done, total),
+                                    detectedSourceCode = sourceOverride?.code,
+                                    targetLanguage = targetLanguage
+                                )
+                            }
+                        )
+                        val (detectedSrc, engineUsed) = metaPair
+
+                        val translatedLinesPerBlock = Array(blockMeta.size) { blkIdx ->
+                            preparedBlocks[blkIdx].lines.map { seg -> seg.coreText }.toMutableList()
+                        }
+                        segmentRefs.forEachIndexed { idx, ref ->
+                            translatedLinesPerBlock[ref.blockIdx][ref.lineIdx] = translatedFlat[idx]
+                        }
+
+                        val pageBitmapsByOrig = HashMap<Int, Bitmap?>(origIndices.size)
+                        for (origIdx in origIndices) {
+                            pageBitmapsByOrig[origIdx] = pdfRenderEngine.renderPage(origIdx, 1080)
+                        }
+
+                        val newEdits = mutableListOf<PdfTextEditItem>()
+                        for (blkIdx in blockMeta.indices) {
+                            val (dispIdx, origIdx, block) = blockMeta[blkIdx]
+                            val prep = preparedBlocks[blkIdx]
+                            val hasTranslatedLine = segmentRefs.any { it.blockIdx == blkIdx }
+                            if (!hasTranslatedLine) continue
+
+                            val rebuiltText = prep.lines.mapIndexed { lIdx, seg ->
+                                val coreOut = translatedLinesPerBlock[blkIdx][lIdx]
+                                "${seg.prefix}$coreOut${seg.suffix}"
+                            }.joinToString("\n")
+
+                            val (bgColor, fgColor) = pdfTextExtractor.sampleBlockColors(
+                                pageBitmapsByOrig[origIdx],
+                                block.rect
+                            )
+
+                            newEdits.add(
+                                PdfTextEditItem(
+                                    pageIndex = dispIdx,
+                                    targetBlockId = block.id,
+                                    originalRect = block.rect,
+                                    rect = block.rect,
+                                    text = rebuiltText,
+                                    fontSizePt = block.estimatedFontSizePt,
+                                    colorArgb = fgColor,
+                                    bgColorArgb = bgColor,
+                                    isBold = block.isBold,
+                                    isItalic = block.isItalic,
+                                    autoFitToBounds = true,
+                                    horizontalAlign = block.horizontalAlign,
+                                    isTranslationOverlay = true
+                                )
+                            )
+                        }
+
+                        val keptEdits = currentEdits.textEdits.filterNot { it.isTranslationOverlay }
+                        pushPdfEdit(currentEdits.copy(textEdits = keptEdits + newEdits))
+                        _pdfTool.value = PdfEditorTool.VIEW
+                        _hasPendingTranslation.value = newEdits.isNotEmpty()
+                        _lastTranslationSummary.value = DocumentTranslationSummary(
+                            sourceCode = detectedSrc,
+                            targetLanguage = targetLanguage,
+                            translatedBlocksCount = newEdits.size,
+                            engineUsed = engineUsed
+                        )
+                    }
+                    DocumentType.TEXT, DocumentType.UNKNOWN -> {
+                        val sourceText = untranslatedTextSnapshot ?: _textContent.value
+                        val prep = AbbreviationProcessor.preparePlainTextDocument(sourceText)
+                        if (prep.segmentsToTranslate.isEmpty()) {
+                            _errorMessage.value = app.getString(R.string.translate_no_text_found)
+                            _translationProgress.value = TranslationProgressState()
+                            return@launch
+                        }
+
+                        val (translatedSegs, metaPair) = translationEngine.translateBatch(
+                            segments = prep.segmentsToTranslate,
+                            sourceLangCode = sourceOverride?.code,
+                            targetLang = targetLanguage,
+                            onProgress = { done, total ->
+                                _translationProgress.value = TranslationProgressState(
+                                    isRunning = true,
+                                    currentStep = done,
+                                    totalSteps = total,
+                                    detail = app.getString(R.string.translate_progress_segments, done, total),
+                                    detectedSourceCode = sourceOverride?.code,
+                                    targetLanguage = targetLanguage
+                                )
+                            }
+                        )
+                        val (detectedSrc, engineUsed) = metaPair
+                        if (untranslatedTextSnapshot == null) {
+                            untranslatedTextSnapshot = _textContent.value
+                        }
+                        val reconstructed = prep.reconstruct(translatedSegs)
+                        updateTextContent(reconstructed)
+                        _hasPendingTranslation.value = true
+                        _lastTranslationSummary.value = DocumentTranslationSummary(
+                            sourceCode = detectedSrc,
+                            targetLanguage = targetLanguage,
+                            translatedBlocksCount = prep.segmentsToTranslate.size,
+                            engineUsed = engineUsed
+                        )
+                    }
+                    DocumentType.IMAGE -> Unit
+                }
+
+                _translationProgress.value = TranslationProgressState()
+                onCompleted?.invoke()
+            } catch (_: CancellationException) {
+                _translationProgress.value = TranslationProgressState()
+            } catch (t: Throwable) {
+                _translationProgress.value = TranslationProgressState()
+                _errorMessage.value = t.localizedMessage ?: "Translation failed"
+            }
+        }
     }
 
     fun rotatePdfImageEdit(editId: String, deltaDegrees: Float) {
@@ -818,6 +1147,12 @@ class DocumentViewModel(application: Application) : AndroidViewModel(application
                 }
             }
 
+            if (result.isSuccess) {
+                _hasPendingTranslation.value = false
+                _lastTranslationSummary.value = null
+                untranslatedTextSnapshot = null
+            }
+
             _isLoading.value = false
             recomputeDirtyAndUndoFlags()
             result.onSuccess { path ->
@@ -830,7 +1165,11 @@ class DocumentViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun saveCopyToDefaultFolder(formatOverride: Bitmap.CompressFormat? = null) {
+    fun saveCopyToDefaultFolder(
+        formatOverride: Bitmap.CompressFormat? = null,
+        fileSuffixOverride: String? = null,
+        onFinished: ((Boolean) -> Unit)? = null
+    ) {
         val item = _documentItem.value ?: return
         val dir = exportEngine.getDefaultExportDirectory(item)
         val base = item.name.substringBeforeLast('.')
@@ -838,7 +1177,8 @@ class DocumentViewModel(application: Application) : AndroidViewModel(application
             _isLoading.value = true
             val res: Result<String> = when (item.type) {
                 DocumentType.PDF -> {
-                    val dest = exportEngine.generateUniqueFile(dir, "${base}_edited", "pdf")
+                    val suffix = fileSuffixOverride ?: "edited"
+                    val dest = exportEngine.generateUniqueFile(dir, "${base}_$suffix", "pdf")
                     exportEngine.writeToNewLocalFile(dest, "application/pdf") { out ->
                         pdfEditEngine.saveEditsToOutputStream(item, _pendingPdfEdits.value, out, _pdfPassword.value)
                     }
@@ -852,7 +1192,8 @@ class DocumentViewModel(application: Application) : AndroidViewModel(application
                         val rendered = withContext(Dispatchers.Default) {
                             imageEditEngine.renderEditedBitmap(src, _imageEditState.value)
                         }
-                        val dest = exportEngine.generateUniqueFile(dir, "${base}_edited", ext)
+                        val suffix = fileSuffixOverride ?: "edited"
+                        val dest = exportEngine.generateUniqueFile(dir, "${base}_$suffix", ext)
                         exportEngine.writeToNewLocalFile(dest, "image/$ext") { out ->
                             imageEditEngine.saveBitmapToStream(rendered, out, fmt)
                         }.also { rendered.recycle() }
@@ -860,15 +1201,25 @@ class DocumentViewModel(application: Application) : AndroidViewModel(application
                 }
                 DocumentType.TEXT, DocumentType.UNKNOWN -> {
                     val ext = item.name.substringAfterLast('.', "txt")
-                    val dest = exportEngine.generateUniqueFile(dir, "${base}_copy", ext)
+                    val suffix = fileSuffixOverride ?: "copy"
+                    val dest = exportEngine.generateUniqueFile(dir, "${base}_$suffix", ext)
                     exportEngine.writeToNewLocalFile(dest, "text/plain") { out ->
                         runCatching { out.bufferedWriter(Charsets.UTF_8).use { it.write(_textContent.value) } }
                     }
                 }
             }
+            if (res.isSuccess && fileSuffixOverride != null) {
+                _hasPendingTranslation.value = false
+                _lastTranslationSummary.value = null
+            }
             _isLoading.value = false
-            res.onSuccess { _statusMessage.value = it }
-                .onFailure { _errorMessage.value = it.localizedMessage }
+            res.onSuccess {
+                _statusMessage.value = it
+                onFinished?.invoke(true)
+            }.onFailure {
+                _errorMessage.value = it.localizedMessage
+                onFinished?.invoke(false)
+            }
         }
     }
 
@@ -1135,6 +1486,7 @@ class DocumentViewModel(application: Application) : AndroidViewModel(application
                 _hasUnsavedChanges.value = _pendingPdfEdits.value.isDirty(_pdfPageCount.value)
                 _canUndo.value = pdfUndoStack.isNotEmpty()
                 _canRedo.value = pdfRedoStack.isNotEmpty()
+                _hasPendingTranslation.value = _pendingPdfEdits.value.textEdits.any { it.isTranslationOverlay }
             }
             DocumentType.IMAGE -> {
                 _hasUnsavedChanges.value = _imageEditState.value.isDirty
@@ -1145,6 +1497,10 @@ class DocumentViewModel(application: Application) : AndroidViewModel(application
                 _hasUnsavedChanges.value = _textContent.value != _originalText.value
                 _canUndo.value = textUndoStack.isNotEmpty()
                 _canRedo.value = textRedoStack.isNotEmpty()
+                val snap = untranslatedTextSnapshot
+                if (snap != null && _textContent.value == snap) {
+                    _hasPendingTranslation.value = false
+                }
             }
         }
         publishWindowState()

@@ -348,7 +348,7 @@ class PdfEditEngine(private val context: Context) {
                 val bgArgb = textEdit.bgColorArgb
                 if (bgArgb != null) {
                     cs.saveGraphicsState()
-                    val pad = 1.5f
+                    val pad = if (textEdit.autoFitToBounds) 0.6f else 1.5f
                     setNonStrokingArgb(cs, bgArgb)
                     val alpha = Color.alpha(bgArgb) / 255f
                     if (alpha < 0.99f) {
@@ -369,10 +369,23 @@ class PdfEditEngine(private val context: Context) {
                 if (textEdit.text.isNotBlank()) {
                     val font = fonts.pick(textEdit.isBold, textEdit.isItalic)
                     val targetUser = PdfCoordinateMapper.normalizedRectToPdfRect(textEdit.rect, pdfCrop, pageRot)
-                    val maxLineWidth = if (pageRot == 90 || pageRot == 270) targetUser.height else targetUser.width
-                    val fontSize = textEdit.fontSizePt.coerceIn(6f, 72f)
-                    val leading = fontSize * 1.22f
-                    val lines = wrapTextToWidth(textEdit.text, font, fontSize, max(24f, maxLineWidth))
+                    val boxW = (if (pageRot == 90 || pageRot == 270) targetUser.height else targetUser.width).coerceAtLeast(14f)
+                    val boxH = (if (pageRot == 90 || pageRot == 270) targetUser.width else targetUser.height).coerceAtLeast(10f)
+
+                    val (fittedFontSize, lines, leadingFactor) = if (textEdit.autoFitToBounds) {
+                        fitTextToBox(
+                            text = textEdit.text,
+                            font = font,
+                            initialFontSizePt = textEdit.fontSizePt,
+                            maxWidthPt = max(12f, boxW - 2f),
+                            maxHeightPt = boxH
+                        )
+                    } else {
+                        val fs = textEdit.fontSizePt.coerceIn(6f, 72f)
+                        val wrapped = wrapTextToWidth(textEdit.text, font, fs, max(24f, boxW))
+                        Triple(fs, wrapped, 1.22f)
+                    }
+                    val leading = fittedFontSize * leadingFactor
 
                     // Anchor at displayed top-left of the text edit box
                     val topLeftPdf = PdfCoordinateMapper.normalizedPointToPdf(
@@ -388,17 +401,32 @@ class PdfEditEngine(private val context: Context) {
                     // Transform origin to top-left corner and orient axes to displayed upright
                     cs.transform(Matrix(cosR, sinR, -sinR, cosR, topLeftPdf.x, topLeftPdf.y))
 
+                    if (textEdit.autoFitToBounds) {
+                        cs.addRect(-0.5f, -boxH - 0.5f, boxW + 1f, boxH + 1f)
+                        cs.clip()
+                    }
+
                     setNonStrokingArgb(cs, textEdit.colorArgb)
                     cs.beginText()
-                    cs.setFont(font, fontSize)
-                    cs.newLineAtOffset(2f, -fontSize)
-                    for ((idx, line) in lines.withIndex()) {
-                        if (idx > 0) {
-                            cs.newLineAtOffset(0f, -leading)
+                    cs.setFont(font, fittedFontSize)
+                    var baselineY = -fittedFontSize * if (textEdit.autoFitToBounds) 0.88f else 1.0f
+                    for (line in lines) {
+                        val lineX = when (textEdit.horizontalAlign) {
+                            1 -> {
+                                val w = measureWidth(line, font, fittedFontSize)
+                                ((boxW - w) / 2f).coerceAtLeast(0.5f)
+                            }
+                            2 -> {
+                                val w = measureWidth(line, font, fittedFontSize)
+                                (boxW - w - 1f).coerceAtLeast(0.5f)
+                            }
+                            else -> if (textEdit.autoFitToBounds) 1f else 2f
                         }
                         if (line.isNotEmpty()) {
+                            cs.setTextMatrix(Matrix.getTranslateInstance(lineX, baselineY))
                             cs.showText(sanitizeForFont(line, font))
                         }
+                        baselineY -= leading
                     }
                     cs.endText()
                     cs.restoreGraphicsState()
@@ -472,6 +500,32 @@ class PdfEditEngine(private val context: Context) {
     private fun loadAssetFont(doc: PDDocument, assetPath: String): PDType0Font {
         return context.assets.open(assetPath).use { stream ->
             PDType0Font.load(doc, stream, true)
+        }
+    }
+
+    private fun fitTextToBox(
+        text: String,
+        font: PDType0Font,
+        initialFontSizePt: Float,
+        maxWidthPt: Float,
+        maxHeightPt: Float
+    ): Triple<Float, List<String>, Float> {
+        val startSize = initialFontSizePt.coerceIn(5.5f, 48f)
+        val minSize = (startSize * 0.45f).coerceAtLeast(4.5f)
+        var size = startSize
+
+        while (true) {
+            val wrapped = wrapTextToWidth(text, font, size, maxWidthPt)
+            val leadingFactor = if (wrapped.size > 1) 1.12f else 1.0f
+            val totalHeight = wrapped.size * size * leadingFactor
+            if (totalHeight <= maxHeightPt * 1.05f || size <= minSize) {
+                return Triple(size, wrapped, leadingFactor)
+            }
+            size = (size - 0.6f).coerceAtLeast(minSize)
+            if (size == minSize) {
+                val tightWrapped = wrapTextToWidth(text, font, size, maxWidthPt)
+                return Triple(size, tightWrapped, if (tightWrapped.size > 1) 1.06f else 1.0f)
+            }
         }
     }
 

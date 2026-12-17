@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -41,6 +42,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -63,6 +65,7 @@ import com.adobebetter.app.data.model.ExtractedPdfImage
 import com.adobebetter.app.data.model.OrientationLock
 import com.adobebetter.app.data.model.PdfTextEditItem
 import com.adobebetter.app.data.model.SaveBehavior
+import com.adobebetter.app.engine.translate.TranslationLanguage
 import com.adobebetter.app.ui.main.FileSettingsSheet
 import com.adobebetter.app.ui.theme.AdobeBetterTheme
 import com.adobebetter.app.windows.OpenWindowsRegistry
@@ -127,6 +130,13 @@ class DocumentWindowActivity : AppCompatActivity() {
             val canRedo by viewModel.canRedo.collectAsStateWithLifecycle()
             val openWindows by OpenWindowsRegistry.openWindows.collectAsStateWithLifecycle()
 
+            // Translation states
+            val detectedLanguage by viewModel.detectedLanguage.collectAsStateWithLifecycle()
+            val isDetectingLanguage by viewModel.isDetectingLanguage.collectAsStateWithLifecycle()
+            val translationProgress by viewModel.translationProgress.collectAsStateWithLifecycle()
+            val hasPendingTranslation by viewModel.hasPendingTranslation.collectAsStateWithLifecycle()
+            val lastTranslationSummary by viewModel.lastTranslationSummary.collectAsStateWithLifecycle()
+
             // PDF states
             val passwordRequired by viewModel.pdfPasswordRequired.collectAsStateWithLifecycle()
             val wrongPassword by viewModel.pdfWrongPassword.collectAsStateWithLifecycle()
@@ -151,6 +161,9 @@ class DocumentWindowActivity : AppCompatActivity() {
             var showFileSettingsSheet by remember { mutableStateOf(false) }
             var showSaveExportMenu by remember { mutableStateOf(false) }
             var showUnsavedDialog by remember { mutableStateOf(false) }
+            var showTranslateDialog by remember { mutableStateOf(false) }
+            var showSaveTranslatedDialog by remember { mutableStateOf(false) }
+            var savePromptFromClose by remember { mutableStateOf(false) }
             var editingTextItem by remember { mutableStateOf<Pair<PdfTextEditItem, Boolean>?>(null) }
             var showImagesSheet by remember { mutableStateOf(false) }
             var showPageManagerSheet by remember { mutableStateOf(false) }
@@ -202,7 +215,14 @@ class DocumentWindowActivity : AppCompatActivity() {
                     setTaskDescription(ActivityManager.TaskDescription(displayTitle))
                 }
                 viewModel.publishWindowState {
-                    if (hasUnsavedChanges) showUnsavedDialog = true else finishAndRemoveTask()
+                    when {
+                        hasPendingTranslation -> {
+                            savePromptFromClose = true
+                            showSaveTranslatedDialog = true
+                        }
+                        hasUnsavedChanges -> showUnsavedDialog = true
+                        else -> finishAndRemoveTask()
+                    }
                 }
             }
 
@@ -237,11 +257,16 @@ class DocumentWindowActivity : AppCompatActivity() {
             }
 
             fun requestCloseWindow() {
-                if (hasUnsavedChanges) {
-                    showUnsavedDialog = true
-                } else {
-                    viewModel.persistReadingProgress()
-                    finish()
+                when {
+                    hasPendingTranslation -> {
+                        savePromptFromClose = true
+                        showSaveTranslatedDialog = true
+                    }
+                    hasUnsavedChanges -> showUnsavedDialog = true
+                    else -> {
+                        viewModel.persistReadingProgress()
+                        finish()
+                    }
                 }
             }
 
@@ -279,12 +304,27 @@ class DocumentWindowActivity : AppCompatActivity() {
                                 }
                             },
                             actions = {
+                                val docType = documentItem?.type
+                                if (docType == DocumentType.PDF ||
+                                    docType == DocumentType.TEXT ||
+                                    docType == DocumentType.UNKNOWN
+                                ) {
+                                    IconButton(onClick = {
+                                        viewModel.detectDocumentLanguage()
+                                        showTranslateDialog = true
+                                    }) {
+                                        Icon(Icons.Default.Translate, stringResource(R.string.translate_action))
+                                    }
+                                }
                                 IconButton(onClick = { showFileSettingsSheet = true }) {
                                     Icon(Icons.Default.Settings, stringResource(R.string.action_file_settings))
                                 }
                                 Box {
                                     IconButton(onClick = {
-                                        if (hasUnsavedChanges &&
+                                        if (hasPendingTranslation) {
+                                            savePromptFromClose = false
+                                            showSaveTranslatedDialog = true
+                                        } else if (hasUnsavedChanges &&
                                             viewModel.resolvePreferredSaveAction() == SaveBehavior.OVERWRITE
                                         ) {
                                             viewModel.saveOverwrite()
@@ -413,6 +453,45 @@ class DocumentWindowActivity : AppCompatActivity() {
                             currentWindowId = documentItem?.stableKey
                         )
 
+                        val summary = lastTranslationSummary
+                        if (hasPendingTranslation && summary != null) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Translate,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = stringResource(
+                                            R.string.translate_banner_done,
+                                            translationLanguageLabel(summary.targetLanguage)
+                                        ),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = {
+                                        savePromptFromClose = false
+                                        showSaveTranslatedDialog = true
+                                    }) {
+                                        Text(stringResource(R.string.action_save))
+                                    }
+                                    TextButton(onClick = viewModel::revertTranslation) {
+                                        Text(stringResource(R.string.undo))
+                                    }
+                                }
+                            }
+                        }
+
                         val item = documentItem
                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                             if (item != null) {
@@ -450,6 +529,7 @@ class DocumentWindowActivity : AppCompatActivity() {
                                             onClearPageStrokes = viewModel::clearPdfStrokesOnPage,
                                             onMoveImageEdit = viewModel::movePdfImageEdit,
                                             onResizeImageEdit = viewModel::resizePdfImageEdit,
+                                            onResizeImageCorner = viewModel::resizePdfImageCorner,
                                             onRotateImageEdit = viewModel::rotatePdfImageEdit,
                                             onRemoveImageEdit = viewModel::removePdfImageEdit,
                                             onOpenImagesSheet = {
@@ -458,6 +538,10 @@ class DocumentWindowActivity : AppCompatActivity() {
                                                 showImagesSheet = true
                                             },
                                             onOpenPageManager = { showPageManagerSheet = true },
+                                            onOpenTranslateDialog = {
+                                                viewModel.detectDocumentLanguage()
+                                                showTranslateDialog = true
+                                            },
                                             onSearchQuery = viewModel::searchPdf
                                         )
                                     }
@@ -485,6 +569,10 @@ class DocumentWindowActivity : AppCompatActivity() {
                                             canRedo = canRedo,
                                             onTextChange = viewModel::updateTextContent,
                                             onReplaceAll = viewModel::replaceAllInText,
+                                            onOpenTranslateDialog = {
+                                                viewModel.detectDocumentLanguage()
+                                                showTranslateDialog = true
+                                            },
                                             onUndo = viewModel::undo,
                                             onRedo = viewModel::redo
                                         )
@@ -609,6 +697,64 @@ class DocumentWindowActivity : AppCompatActivity() {
                         fileName = documentItem!!.name,
                         settingsRepository = viewModel.settingsRepository,
                         onDismiss = { showFileSettingsSheet = false }
+                    )
+                }
+
+                if (showTranslateDialog && documentItem != null) {
+                    val docType = documentItem!!.type
+                    DocumentTranslateDialog(
+                        isPdf = docType == DocumentType.PDF,
+                        currentPageOneBased = currentPageIndex + 1,
+                        pageCount = viewModel.displayedPdfPageCount().coerceAtLeast(1),
+                        detectedLanguage = detectedLanguage,
+                        isDetectingLanguage = isDetectingLanguage,
+                        progress = translationProgress,
+                        hasPendingTranslation = hasPendingTranslation,
+                        onTranslate = { srcOverride, targetLang, scope ->
+                            viewModel.translateDocument(srcOverride, targetLang, scope) {
+                                showTranslateDialog = false
+                            }
+                        },
+                        onCancelTranslation = viewModel::cancelTranslation,
+                        onRevertTranslation = viewModel::revertTranslation,
+                        onDismiss = { showTranslateDialog = false }
+                    )
+                }
+
+                if (showSaveTranslatedDialog) {
+                    val targetLang = lastTranslationSummary?.targetLanguage ?: TranslationLanguage.ENGLISH
+                    SaveTranslatedDocumentDialog(
+                        targetLanguage = targetLang,
+                        isClosing = savePromptFromClose,
+                        onSaveCopy = {
+                            showSaveTranslatedDialog = false
+                            viewModel.saveCopyToDefaultFolder(fileSuffixOverride = targetLang.code) { ok ->
+                                if (ok && savePromptFromClose) {
+                                    finish()
+                                }
+                            }
+                        },
+                        onSaveOriginal = {
+                            showSaveTranslatedDialog = false
+                            viewModel.saveOverwrite { ok ->
+                                if (ok && savePromptFromClose) {
+                                    finish()
+                                }
+                            }
+                        },
+                        onDiscardAndClose = if (savePromptFromClose) {
+                            {
+                                showSaveTranslatedDialog = false
+                                finish()
+                            }
+                        } else null,
+                        onMoreExportOptions = if (!savePromptFromClose) {
+                            {
+                                showSaveTranslatedDialog = false
+                                showSaveExportMenu = true
+                            }
+                        } else null,
+                        onDismiss = { showSaveTranslatedDialog = false }
                     )
                 }
 

@@ -328,4 +328,26 @@
     <string name="showing_whole_storage_results">Показано результатов из всей памяти: %1$d</string>
     <string name="reset_zoom">Сбросить масштаб</string>
     <string name="no_subfolders_label">В этой папке нет подпапок</string>
+    <string name="action_save">Сохранить</string>
+    <string name="translate_action">Перевести</string>
+    <string name="translate_dialog_title">Перевод документа</string>
+    <string name="translate_detected_label">Определённый язык:</string>
+    <string name="translate_auto_detect">Автоопределение</string>
+    <string name="translate_source_label">Исходный язык</string>
+    <string name="translate_target_label">Целевой язык</string>
+    <string name="translate_scope_label">Страницы для перевода</string>
+    <string name="translate_scope_all_pages">Все страницы (%1$d)</string>
+    <string name="translate_scope_current_page">Текущая страница (стр. %1$d)</string>
+    <string name="translate_preserves_layout_hint">Сохраняет структуру документа, смысл предложений и локализованные сокращения, не затрагивая и не сдвигая изображения.</string>
+    <string name="translate_start_button">Перевести</string>
+    <string name="translate_revert_original">Вернуть оригинал</string>
+    <string name="translate_preparing">Подготовка текста документа…</string>
+    <string name="translate_progress_segments">Перевод %1$d / %2$d…</string>
+    <string name="translate_no_text_found">В этом документе не найден текст для перевода.</string>
+    <string name="translate_banner_done">Переведено → %1$s</string>
+    <string name="save_translated_title">Сохранить переведённый документ</string>
+    <string name="save_translated_message">Выберите способ сохранения перевода (%1$s): сохранить как отдельную копию или перезаписать исходный файл.</string>
+    <string name="save_as_copy_button">Сохранить как копию</string>
+    <string name="save_as_original_button">Сохранить как исходный файл</string>
+    <string name="more_export_options">Другие варианты экспорта…</string>
 </resources>

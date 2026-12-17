@@ -55,6 +55,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -399,8 +400,16 @@ fun EmbeddedPdfImageEditorDialog(
     onDismiss: () -> Unit
 ) {
     var editState by remember { mutableStateOf(ImageEditState()) }
-    val preview = remember(sourceBitmap, editState) {
-        imageEditEngine.renderEditedBitmap(sourceBitmap, editState)
+    var preview by remember(sourceBitmap) { mutableStateOf(sourceBitmap) }
+    LaunchedEffect(sourceBitmap, editState) {
+        preview = if (!editState.isDirty) {
+            sourceBitmap
+        } else {
+            if (preview !== sourceBitmap) kotlinx.coroutines.delay(35)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                imageEditEngine.renderEditedBitmap(sourceBitmap, editState)
+            }
+        }
     }
 
     AlertDialog(

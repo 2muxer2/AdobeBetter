@@ -328,4 +328,26 @@
     <string name="showing_whole_storage_results">Zobrazeno %1$d výsledků z celého úložiště</string>
     <string name="reset_zoom">Obnovit přiblížení</string>
     <string name="no_subfolders_label">V této složce nejsou žádné podsložky</string>
+    <string name="action_save">Uložit</string>
+    <string name="translate_action">Přeložit</string>
+    <string name="translate_dialog_title">Přeložit dokument</string>
+    <string name="translate_detected_label">Rozpoznaný jazyk:</string>
+    <string name="translate_auto_detect">Automaticky</string>
+    <string name="translate_source_label">Zdrojový jazyk</string>
+    <string name="translate_target_label">Cílový jazyk</string>
+    <string name="translate_scope_label">Stránky k překladu</string>
+    <string name="translate_scope_all_pages">Všechny stránky (%1$d)</string>
+    <string name="translate_scope_current_page">Aktuální stránka (str. %1$d)</string>
+    <string name="translate_preserves_layout_hint">Zachovává strukturu dokumentu, význam vět a lokalizované zkratky, aniž by měnil či posouval obrázky.</string>
+    <string name="translate_start_button">Přeložit</string>
+    <string name="translate_revert_original">Obnovit originál</string>
+    <string name="translate_preparing">Příprava textu dokumentu…</string>
+    <string name="translate_progress_segments">Překládání %1$d / %2$d…</string>
+    <string name="translate_no_text_found">V tomto dokumentu nebyl nalezen žádný text k překladu.</string>
+    <string name="translate_banner_done">Přeloženo → %1$s</string>
+    <string name="save_translated_title">Uložit přeložený dokument</string>
+    <string name="save_translated_message">Vyberte, jak uložit překlad do jazyka %1$s: uložit jako samostatnou kopii, nebo přepsat původní soubor.</string>
+    <string name="save_as_copy_button">Uložit jako kopii</string>
+    <string name="save_as_original_button">Uložit jako původní soubor</string>
+    <string name="more_export_options">Další možnosti exportu…</string>
 </resources>

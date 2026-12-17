@@ -41,7 +41,8 @@ data class ExtractedTextBlock(
     val rect: NormalizedRect,
     val estimatedFontSizePt: Float = 12f,
     val isBold: Boolean = false,
-    val isItalic: Boolean = false
+    val isItalic: Boolean = false,
+    val horizontalAlign: Int = 0
 )
 
 data class PdfTextEditItem(
@@ -55,7 +56,10 @@ data class PdfTextEditItem(
     val colorArgb: Int = 0xFF111111.toInt(),
     val bgColorArgb: Int? = 0xFFFFFFFF.toInt(),
     val isBold: Boolean = false,
-    val isItalic: Boolean = false
+    val isItalic: Boolean = false,
+    val autoFitToBounds: Boolean = false,
+    val horizontalAlign: Int = 0,
+    val isTranslationOverlay: Boolean = false
 )
 
 data class ExtractedPdfImage(

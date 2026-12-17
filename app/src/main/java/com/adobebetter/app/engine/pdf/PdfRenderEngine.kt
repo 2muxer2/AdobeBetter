@@ -39,7 +39,11 @@ class PdfRenderEngine(private val context: Context) : Closeable {
     private var tempUnlockedFile: File? = null
     private val pageSizeCache = mutableMapOf<Int, PageDimensions>()
 
-    private val bitmapCache = object : LruCache<String, Bitmap>(24 * 1024) {
+    private val cacheSizeKb: Int = (Runtime.getRuntime().maxMemory() / 1024L / 6L)
+        .toInt()
+        .coerceIn(24 * 1024, 64 * 1024)
+
+    private val bitmapCache = object : LruCache<String, Bitmap>(cacheSizeKb) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
     }
 

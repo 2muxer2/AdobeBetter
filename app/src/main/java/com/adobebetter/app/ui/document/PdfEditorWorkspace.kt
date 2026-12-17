@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -50,6 +51,7 @@ import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
@@ -88,15 +90,21 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -157,19 +165,31 @@ fun PdfEditorWorkspace(
     onClearPageStrokes: (Int) -> Unit,
     onMoveImageEdit: (String, Float, Float) -> Unit,
     onResizeImageEdit: (String, Float) -> Unit,
+    onResizeImageCorner: (String, Float, Float) -> Unit,
     onRotateImageEdit: (String, Float) -> Unit,
     onRemoveImageEdit: (String) -> Unit,
     onOpenImagesSheet: () -> Unit,
     onOpenPageManager: () -> Unit,
+    onOpenTranslateDialog: () -> Unit,
     onSearchQuery: (String) -> Unit
 ) {
     var showSearchBar by remember { mutableStateOf(false) }
     var searchQueryText by remember { mutableStateOf("") }
 
-    var localZoom by remember { mutableFloatStateOf(zoomFactor) }
+    var localZoom by remember {
+        mutableFloatStateOf(
+            if (zoomFactor.isFinite()) zoomFactor.coerceIn(ZoomMath.MIN_PDF_ZOOM, ZoomMath.MAX_PDF_ZOOM) else 1.0f
+        )
+    }
+    var settledZoom by remember { mutableFloatStateOf(localZoom) }
+    var isPinching by remember { mutableStateOf(false) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     val scope = rememberCoroutineScope()
+
+    val continuousListState = rememberLazyListState(
+        initialFirstVisibleItemIndex = currentPageIndex.coerceIn(0, pageDescriptors.lastIndex.coerceAtLeast(0))
+    )
 
     val latestReadingMode by rememberUpdatedState(effectiveSettings.readingMode)
     val latestActiveTool by rememberUpdatedState(activeTool)
@@ -177,18 +197,20 @@ fun PdfEditorWorkspace(
     val latestOnZoomChange by rememberUpdatedState(onZoomChange)
 
     LaunchedEffect(zoomFactor) {
-        if (abs(localZoom - zoomFactor) > 0.01f) {
-            localZoom = zoomFactor
+        val safeExternal = if (zoomFactor.isFinite()) {
+            zoomFactor.coerceIn(ZoomMath.MIN_PDF_ZOOM, ZoomMath.MAX_PDF_ZOOM)
+        } else 1.0f
+        if (!isPinching && abs(localZoom - safeExternal) > 0.01f) {
+            localZoom = safeExternal
+            settledZoom = safeExternal
         }
-        if (zoomFactor <= 1.02f) {
-            panOffset = Offset.Zero
-        } else {
-            panOffset = clampPdfPan(
-                raw = panOffset,
-                zoom = zoomFactor,
-                viewport = viewportSize,
-                isContinuous = effectiveSettings.readingMode == ReadingMode.CONTINUOUS_VERTICAL
-            )
+        panOffset = ZoomMath.clampZoomPan(panOffset, localZoom, viewportSize)
+    }
+
+    LaunchedEffect(localZoom, isPinching) {
+        if (!isPinching) {
+            delay(160)
+            settledZoom = localZoom
         }
     }
 
@@ -260,73 +282,113 @@ fun PdfEditorWorkspace(
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
                 .clipToBounds()
-                .onSizeChanged { viewportSize = it }
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onDoubleTap = {
-                            if (latestActiveTool == PdfEditorTool.VIEW) {
-                                if (localZoom > 1.15f) {
-                                    localZoom = 1.0f
-                                    panOffset = Offset.Zero
-                                    latestOnZoomChange(1.0f)
-                                } else {
-                                    localZoom = 2.2f
-                                    latestOnZoomChange(2.2f)
-                                }
-                            }
-                        }
-                    )
+                .onSizeChanged {
+                    viewportSize = it
+                    panOffset = ZoomMath.clampZoomPan(panOffset, localZoom, it)
                 }
                 .pointerInput(Unit) {
+                    var lastTapTimeMs = 0L
+                    var lastTapPos = Offset.Zero
+                    val touchSlop = viewConfiguration.touchSlop
+
                     awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false)
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                         var wasPinching = false
-                        do {
-                            val event = awaitPointerEvent()
-                            if (latestActiveTool != PdfEditorTool.VIEW) continue
-                            val pressedCount = event.changes.count { it.pressed }
-                            if (pressedCount >= 2) {
-                                wasPinching = true
-                                val zoomChange = event.calculateZoom()
-                                val panChange = event.calculatePan()
-                                val nextZoom = (localZoom * zoomChange).coerceIn(0.6f, 4.5f)
-                                localZoom = nextZoom
-                                panOffset = clampPdfPan(
-                                    raw = panOffset + panChange,
-                                    zoom = nextZoom,
-                                    viewport = latestViewportSize,
-                                    isContinuous = latestReadingMode == ReadingMode.CONTINUOUS_VERTICAL
-                                )
-                                event.changes.forEach { if (it.positionChanged()) it.consume() }
-                            } else if (!wasPinching && pressedCount == 1 && localZoom > 1.02f) {
-                                val change = event.changes.first()
-                                val drag = change.position - change.previousPosition
-                                if (drag != Offset.Zero) {
-                                    val isContinuous = latestReadingMode == ReadingMode.CONTINUOUS_VERTICAL
-                                    val maxPanX = (latestViewportSize.width * (localZoom - 1f) / 2f).coerceAtLeast(0f)
-                                    val maxPanY = (latestViewportSize.height * (localZoom - 1f) / 2f).coerceAtLeast(0f)
-                                    if (isContinuous) {
-                                        if (abs(drag.x) > abs(drag.y) * 1.1f && maxPanX > 1f) {
-                                            val newX = (panOffset.x + drag.x).coerceIn(-maxPanX, maxPanX)
-                                            if (abs(newX - panOffset.x) > 0.25f) {
-                                                panOffset = Offset(newX, 0f)
-                                                change.consume()
-                                            }
-                                        }
-                                    } else {
-                                        val nextX = (panOffset.x + drag.x).coerceIn(-maxPanX, maxPanX)
-                                        val nextY = (panOffset.y + drag.y).coerceIn(-maxPanY, maxPanY)
-                                        if (abs(nextX - panOffset.x) > 0.25f || abs(nextY - panOffset.y) > 0.25f) {
-                                            panOffset = Offset(nextX, nextY)
-                                            change.consume()
-                                        }
+                        var didDrag = false
+                        var totalMove = Offset.Zero
+                        val downPos = down.position
+                        var upPos = downPos
+
+                        try {
+                            do {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val tool = latestActiveTool
+                                val isDrawingTool = tool == PdfEditorTool.DRAW || tool == PdfEditorTool.HIGHLIGHT
+                                if (isDrawingTool) continue
+
+                                val pressed = event.changes.filter { it.pressed }
+                                if (pressed.size >= 2) {
+                                    wasPinching = true
+                                    isPinching = true
+                                    val zoomChange = event.calculateZoom()
+                                    val panChange = event.calculatePan()
+                                    val centroid = event.calculateCentroid(useCurrent = true)
+                                    val (nextZoom, nextPan) = ZoomMath.applyFocalPinchStep(
+                                        currentZoom = localZoom,
+                                        currentPan = panOffset,
+                                        zoomChange = zoomChange,
+                                        panChange = panChange,
+                                        centroid = centroid,
+                                        viewport = latestViewportSize,
+                                        minZoom = ZoomMath.MIN_PDF_ZOOM,
+                                        maxZoom = ZoomMath.MAX_PDF_ZOOM
+                                    )
+                                    localZoom = nextZoom
+                                    panOffset = nextPan
+                                    event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                } else if (!wasPinching && pressed.size == 1 && tool == PdfEditorTool.VIEW) {
+                                    val active = pressed[0]
+                                    upPos = active.position
+                                    val drag = active.position - active.previousPosition
+                                    if (!ZoomMath.isFiniteOffset(drag)) continue
+                                    totalMove += drag
+                                    if (!didDrag && totalMove.getDistance() > touchSlop) {
+                                        didDrag = true
                                     }
+
+                                    if (didDrag && localZoom > 1.02f && drag != Offset.Zero) {
+                                        val vp = latestViewportSize
+                                        val maxPanX = max(0f, vp.width * (localZoom - 1f) / 2f)
+                                        val maxPanY = max(0f, vp.height * (localZoom - 1f) / 2f)
+
+                                        val newX = (panOffset.x + drag.x).coerceIn(-maxPanX, maxPanX)
+                                        val mode = latestReadingMode
+                                        val isContinuousMode = mode == ReadingMode.CONTINUOUS_VERTICAL ||
+                                            mode == ReadingMode.FOLLOW_DEFAULT
+
+                                        val targetY = panOffset.y + drag.y
+                                        val clampedY = targetY.coerceIn(-maxPanY, maxPanY)
+                                        val unusedY = if (isContinuousMode) targetY - clampedY else 0f
+
+                                        panOffset = Offset(newX, clampedY)
+                                        if (isContinuousMode && abs(unusedY) > 0.25f) {
+                                            continuousListState.dispatchRawDelta(-unusedY / localZoom.coerceAtLeast(1f))
+                                        }
+                                        active.consume()
+                                    }
+                                } else {
+                                    event.changes.firstOrNull()?.let { upPos = it.position }
+                                }
+                            } while (event.changes.any { it.pressed })
+
+                            if (!wasPinching && !didDrag && latestActiveTool == PdfEditorTool.VIEW) {
+                                val now = android.os.SystemClock.uptimeMillis()
+                                val dist = (upPos - lastTapPos).getDistance()
+                                if (now - lastTapTimeMs <= 300L && dist <= touchSlop * 4.5f) {
+                                    val (nextZoom, nextPan) = ZoomMath.applyDoubleTapZoom(
+                                        currentZoom = localZoom,
+                                        currentPan = panOffset,
+                                        tapPosition = upPos,
+                                        viewport = latestViewportSize,
+                                        targetZoom = 2.2f
+                                    )
+                                    localZoom = nextZoom
+                                    settledZoom = nextZoom
+                                    panOffset = nextPan
+                                    latestOnZoomChange(nextZoom)
+                                    lastTapTimeMs = 0L
+                                } else {
+                                    lastTapTimeMs = now
+                                    lastTapPos = upPos
                                 }
                             }
-                        } while (event.changes.any { it.pressed })
-
-                        if (wasPinching) {
-                            latestOnZoomChange(localZoom)
+                        } finally {
+                            if (wasPinching) {
+                                isPinching = false
+                                latestOnZoomChange(localZoom)
+                            } else {
+                                isPinching = false
+                            }
                         }
                     }
                 }
@@ -334,7 +396,6 @@ fun PdfEditorWorkspace(
             if (pageDescriptors.isNotEmpty()) {
                 val readingMode = effectiveSettings.readingMode
                 val isDrawingTool = activeTool == PdfEditorTool.DRAW || activeTool == PdfEditorTool.HIGHLIGHT
-                val isContinuous = readingMode == ReadingMode.CONTINUOUS_VERTICAL || readingMode == ReadingMode.FOLLOW_DEFAULT
 
                 Box(
                     modifier = Modifier
@@ -343,7 +404,7 @@ fun PdfEditorWorkspace(
                             scaleX = localZoom
                             scaleY = localZoom
                             translationX = panOffset.x
-                            translationY = if (isContinuous) 0f else panOffset.y
+                            translationY = panOffset.y
                         }
                 ) {
                     when (readingMode) {
@@ -366,7 +427,7 @@ fun PdfEditorWorkspace(
                             }
                             HorizontalPager(
                                 state = pagerState,
-                                userScrollEnabled = !isDrawingTool && localZoom <= 1.08f,
+                                userScrollEnabled = !isDrawingTool && !isPinching && localZoom <= 1.05f,
                                 modifier = Modifier.fillMaxSize()
                             ) { pageIdx ->
                                 Box(
@@ -381,7 +442,7 @@ fun PdfEditorWorkspace(
                                         extraGlobalRotation = effectiveSettings.pageRotationOverride,
                                         pdfRenderEngine = pdfRenderEngine,
                                         renderEpoch = renderEpoch,
-                                        zoomFactor = localZoom,
+                                        zoomFactor = settledZoom,
                                         colorFilter = colorFilter,
                                         activeTool = activeTool,
                                         extractedBlocks = extractedTextBlocks[pageIdx].orEmpty(),
@@ -397,6 +458,7 @@ fun PdfEditorWorkspace(
                                         onAddStroke = { pts -> onAddStroke(pageIdx, pts, activeTool == PdfEditorTool.HIGHLIGHT) },
                                         onMoveImageEdit = onMoveImageEdit,
                                         onResizeImageEdit = onResizeImageEdit,
+                                        onResizeImageCorner = onResizeImageCorner,
                                         onRotateImageEdit = onRotateImageEdit,
                                         onRemoveImageEdit = onRemoveImageEdit,
                                         onOpenImagesSheet = onOpenImagesSheet
@@ -424,7 +486,7 @@ fun PdfEditorWorkspace(
                             }
                             VerticalPager(
                                 state = pagerState,
-                                userScrollEnabled = !isDrawingTool && localZoom <= 1.08f,
+                                userScrollEnabled = !isDrawingTool && !isPinching && localZoom <= 1.05f,
                                 modifier = Modifier.fillMaxSize()
                             ) { pageIdx ->
                                 Box(
@@ -439,7 +501,7 @@ fun PdfEditorWorkspace(
                                         extraGlobalRotation = effectiveSettings.pageRotationOverride,
                                         pdfRenderEngine = pdfRenderEngine,
                                         renderEpoch = renderEpoch,
-                                        zoomFactor = localZoom,
+                                        zoomFactor = settledZoom,
                                         colorFilter = colorFilter,
                                         activeTool = activeTool,
                                         extractedBlocks = extractedTextBlocks[pageIdx].orEmpty(),
@@ -455,6 +517,7 @@ fun PdfEditorWorkspace(
                                         onAddStroke = { pts -> onAddStroke(pageIdx, pts, activeTool == PdfEditorTool.HIGHLIGHT) },
                                         onMoveImageEdit = onMoveImageEdit,
                                         onResizeImageEdit = onResizeImageEdit,
+                                        onResizeImageCorner = onResizeImageCorner,
                                         onRotateImageEdit = onRotateImageEdit,
                                         onRemoveImageEdit = onRemoveImageEdit,
                                         onOpenImagesSheet = onOpenImagesSheet
@@ -464,25 +527,22 @@ fun PdfEditorWorkspace(
                         }
 
                         ReadingMode.CONTINUOUS_VERTICAL, ReadingMode.FOLLOW_DEFAULT -> {
-                            val listState = rememberLazyListState(
-                                initialFirstVisibleItemIndex = currentPageIndex.coerceIn(0, pageDescriptors.lastIndex)
-                            )
-                            LaunchedEffect(listState) {
-                                snapshotFlow { listState.firstVisibleItemIndex }.collect { idx ->
+                            LaunchedEffect(continuousListState) {
+                                snapshotFlow { continuousListState.firstVisibleItemIndex }.collect { idx ->
                                     onPageChanged(idx)
                                 }
                             }
                             LaunchedEffect(currentPageIndex) {
                                 if (currentPageIndex in pageDescriptors.indices &&
-                                    listState.firstVisibleItemIndex != currentPageIndex &&
-                                    !listState.isScrollInProgress
+                                    continuousListState.firstVisibleItemIndex != currentPageIndex &&
+                                    !continuousListState.isScrollInProgress
                                 ) {
-                                    scope.launch { listState.scrollToItem(currentPageIndex) }
+                                    scope.launch { continuousListState.scrollToItem(currentPageIndex) }
                                 }
                             }
                             LazyColumn(
-                                state = listState,
-                                userScrollEnabled = !isDrawingTool,
+                                state = continuousListState,
+                                userScrollEnabled = !isDrawingTool && !isPinching && localZoom <= 1.02f,
                                 contentPadding = PaddingValues(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                                 modifier = Modifier.fillMaxSize()
@@ -494,7 +554,7 @@ fun PdfEditorWorkspace(
                                         extraGlobalRotation = effectiveSettings.pageRotationOverride,
                                         pdfRenderEngine = pdfRenderEngine,
                                         renderEpoch = renderEpoch,
-                                        zoomFactor = localZoom,
+                                        zoomFactor = settledZoom,
                                         colorFilter = colorFilter,
                                         activeTool = activeTool,
                                         extractedBlocks = extractedTextBlocks[pageIdx].orEmpty(),
@@ -510,6 +570,7 @@ fun PdfEditorWorkspace(
                                         onAddStroke = { pts -> onAddStroke(pageIdx, pts, activeTool == PdfEditorTool.HIGHLIGHT) },
                                         onMoveImageEdit = onMoveImageEdit,
                                         onResizeImageEdit = onResizeImageEdit,
+                                        onResizeImageCorner = onResizeImageCorner,
                                         onRotateImageEdit = onRotateImageEdit,
                                         onRemoveImageEdit = onRemoveImageEdit,
                                         onOpenImagesSheet = onOpenImagesSheet
@@ -546,8 +607,10 @@ fun PdfEditorWorkspace(
                     )
                     IconButton(
                         onClick = {
-                            val next = (localZoom - 0.25f).coerceIn(0.6f, 4.5f)
+                            val next = (localZoom - 0.25f).coerceIn(ZoomMath.MIN_PDF_ZOOM, ZoomMath.MAX_PDF_ZOOM)
                             localZoom = next
+                            settledZoom = next
+                            panOffset = ZoomMath.clampZoomPan(panOffset, next, viewportSize)
                             onZoomChange(next)
                         },
                         modifier = Modifier.size(30.dp)
@@ -559,14 +622,17 @@ fun PdfEditorWorkspace(
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.clickable {
                             localZoom = 1.0f
+                            settledZoom = 1.0f
                             panOffset = Offset.Zero
                             onZoomChange(1.0f)
                         }
                     )
                     IconButton(
                         onClick = {
-                            val next = (localZoom + 0.25f).coerceIn(0.6f, 4.5f)
+                            val next = (localZoom + 0.25f).coerceIn(ZoomMath.MIN_PDF_ZOOM, ZoomMath.MAX_PDF_ZOOM)
                             localZoom = next
+                            settledZoom = next
+                            panOffset = ZoomMath.clampZoomPan(panOffset, next, viewportSize)
                             onZoomChange(next)
                         },
                         modifier = Modifier.size(30.dp)
@@ -607,6 +673,13 @@ fun PdfEditorWorkspace(
                             leadingIcon = { Icon(Icons.Default.Visibility, null, Modifier.size(16.dp)) },
                             label = { Text(stringResource(R.string.tool_view)) }
                         )
+                    }
+                    item {
+                        OutlinedButton(onClick = onOpenTranslateDialog) {
+                            Icon(Icons.Default.Translate, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.translate_action))
+                        }
                     }
                     item {
                         FilterChip(
@@ -662,21 +735,6 @@ fun PdfEditorWorkspace(
             }
         }
     }
-}
-
-private fun clampPdfPan(
-    raw: Offset,
-    zoom: Float,
-    viewport: IntSize,
-    isContinuous: Boolean
-): Offset {
-    if (zoom <= 1.02f || viewport.width <= 0 || viewport.height <= 0) return Offset.Zero
-    val maxPanX = (viewport.width * (zoom - 1f) / 2f).coerceAtLeast(0f)
-    val maxPanY = (viewport.height * (zoom - 1f) / 2f).coerceAtLeast(0f)
-    return Offset(
-        x = raw.x.coerceIn(-maxPanX, maxPanX),
-        y = if (isContinuous) 0f else raw.y.coerceIn(-maxPanY, maxPanY)
-    )
 }
 
 @Composable
@@ -801,6 +859,7 @@ private fun PdfSinglePageSurface(
     onAddStroke: (List<NormalizedPoint>) -> Unit,
     onMoveImageEdit: (String, Float, Float) -> Unit,
     onResizeImageEdit: (String, Float) -> Unit,
+    onResizeImageCorner: (String, Float, Float) -> Unit,
     onRotateImageEdit: (String, Float) -> Unit,
     onRemoveImageEdit: (String) -> Unit,
     onOpenImagesSheet: () -> Unit
@@ -842,6 +901,7 @@ private fun PdfSinglePageSurface(
     }
 
     val livePoints = remember { mutableStateListOf<NormalizedPoint>() }
+    val textMeasurer = rememberTextMeasurer()
 
     Surface(
         shape = RoundedCornerShape(4.dp),
@@ -911,6 +971,10 @@ private fun PdfSinglePageSurface(
         ) {
             val pageW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
             val pageH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+            val latestPageW by rememberUpdatedState(pageW)
+            val latestPageH by rememberUpdatedState(pageH)
+            val latestOnMoveImage by rememberUpdatedState(onMoveImageEdit)
+            val latestOnResizeCorner by rememberUpdatedState(onResizeImageCorner)
             val density = LocalDensity.current
 
             val bmp = pageBitmap
@@ -953,7 +1017,8 @@ private fun PdfSinglePageSurface(
                                             text = block.text,
                                             fontSizePt = block.estimatedFontSizePt,
                                             isBold = block.isBold,
-                                            isItalic = block.isItalic
+                                            isItalic = block.isItalic,
+                                            horizontalAlign = block.horizontalAlign
                                         ),
                                         false
                                     )
@@ -982,44 +1047,108 @@ private fun PdfSinglePageSurface(
                 }
             }
 
-            // Render user's pending text edits (tappable & draggable)
+            // Render user's pending text edits & translations
+            val textEditableMode = activeTool == PdfEditorTool.EDIT_TEXT || activeTool == PdfEditorTool.ADD_TEXT
+            val displayedW = dims.widthPt.takeIf { totalRotation != 90 && totalRotation != 270 }
+                ?: dims.heightPt
+            val ptScale = pageW / displayedW.coerceAtLeast(100).toFloat()
+
             textEdits.forEach { edit ->
                 val tx = (edit.rect.left * pageW).roundToInt()
                 val ty = (edit.rect.top * pageH).roundToInt()
-                val tw = with(density) { (edit.rect.width * pageW).toDp() }
-                val th = with(density) { (edit.rect.height * pageH).toDp() }
+                val boxPxW = (edit.rect.width * pageW).coerceAtLeast(8f)
+                val boxPxH = (edit.rect.height * pageH).coerceAtLeast(6f)
+                val tw = with(density) { boxPxW.toDp() }
+                val th = with(density) { boxPxH.toDp() }
+
+                val baseFontSp = (edit.fontSizePt * ptScale / density.fontScale).coerceIn(5.5f, 36f)
+                val fittedFontSp = remember(
+                    edit.id,
+                    edit.text,
+                    edit.fontSizePt,
+                    edit.isBold,
+                    edit.isItalic,
+                    edit.autoFitToBounds,
+                    boxPxW,
+                    boxPxH,
+                    baseFontSp
+                ) {
+                    if (!edit.autoFitToBounds || edit.text.isBlank()) {
+                        baseFontSp
+                    } else {
+                        val availW = (boxPxW - 4f).roundToInt().coerceAtLeast(8)
+                        val availH = (boxPxH + 2f).roundToInt().coerceAtLeast(6)
+                        val minSp = (baseFontSp * 0.45f).coerceAtLeast(4.2f)
+                        var candidateSp = baseFontSp
+                        while (candidateSp > minSp) {
+                            val measured = textMeasurer.measure(
+                                text = edit.text,
+                                style = TextStyle(
+                                    fontSize = candidateSp.sp,
+                                    lineHeight = (candidateSp * 1.12f).sp,
+                                    fontWeight = if (edit.isBold) FontWeight.Bold else FontWeight.Normal,
+                                    fontStyle = if (edit.isItalic) FontStyle.Italic else FontStyle.Normal,
+                                    fontFamily = FontFamily.SansSerif
+                                ),
+                                constraints = Constraints(maxWidth = availW)
+                            )
+                            if (measured.size.height <= availH && !measured.didOverflowWidth) {
+                                break
+                            }
+                            candidateSp = (candidateSp - 0.5f).coerceAtLeast(minSp)
+                        }
+                        candidateSp
+                    }
+                }
+
+                val align = when (edit.horizontalAlign) {
+                    1 -> TextAlign.Center
+                    2 -> TextAlign.End
+                    else -> TextAlign.Start
+                }
 
                 Box(
                     modifier = Modifier
                         .offset { IntOffset(tx, ty) }
-                        .size(tw.coerceAtLeast(48.dp), th.coerceAtLeast(24.dp))
-                        .background(
-                            edit.bgColorArgb?.let { Color(it) } ?: Color.Transparent,
-                            RoundedCornerShape(3.dp)
-                        )
-                        .border(
-                            width = if (activeTool == PdfEditorTool.EDIT_TEXT || activeTool == PdfEditorTool.ADD_TEXT) 1.dp else 0.dp,
-                            color = if (activeTool == PdfEditorTool.EDIT_TEXT || activeTool == PdfEditorTool.ADD_TEXT) {
-                                MaterialTheme.colorScheme.primary
-                            } else Color.Transparent,
-                            shape = RoundedCornerShape(3.dp)
-                        )
-                        .pointerInput(edit.id) {
-                            detectDragGestures { change, dragAmount ->
-                                change.consume()
-                                onMoveTextEdit(edit.id, dragAmount.x / pageW, dragAmount.y / pageH)
+                        .then(
+                            if (edit.autoFitToBounds) {
+                                Modifier
+                                    .size(tw.coerceAtLeast(4.dp), th.coerceAtLeast(4.dp))
+                                    .clipToBounds()
+                            } else {
+                                Modifier.size(tw.coerceAtLeast(48.dp), th.coerceAtLeast(24.dp))
                             }
-                        }
-                        .clickable { onEditTextRequest(edit, false) }
-                        .padding(2.dp)
+                        )
+                        .background(
+                            color = edit.bgColorArgb?.let { Color(it) } ?: Color.Transparent,
+                            shape = RoundedCornerShape(if (edit.autoFitToBounds) 0.dp else 3.dp)
+                        )
+                        .then(
+                            if (textEditableMode) {
+                                Modifier
+                                    .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(3.dp))
+                                    .pointerInput(edit.id) {
+                                        detectDragGestures { change, dragAmount ->
+                                            change.consume()
+                                            onMoveTextEdit(edit.id, dragAmount.x / latestPageW, dragAmount.y / latestPageH)
+                                        }
+                                    }
+                                    .clickable { onEditTextRequest(edit, false) }
+                            } else Modifier
+                        )
+                        .padding(horizontal = if (edit.autoFitToBounds) 1.dp else 2.dp),
+                    contentAlignment = if (align == TextAlign.Center) Alignment.TopCenter else Alignment.TopStart
                 ) {
                     Text(
                         text = edit.text,
                         color = Color(edit.colorArgb),
-                        fontSize = (edit.fontSizePt * (pageW / 595f)).coerceIn(8f, 32f).sp,
+                        fontSize = fittedFontSp.sp,
                         fontWeight = if (edit.isBold) FontWeight.Bold else FontWeight.Normal,
                         fontStyle = if (edit.isItalic) FontStyle.Italic else FontStyle.Normal,
-                        lineHeight = (edit.fontSizePt * 1.2f * (pageW / 595f)).coerceIn(10f, 38f).sp
+                        fontFamily = FontFamily.SansSerif,
+                        textAlign = align,
+                        lineHeight = (fittedFontSp * if (edit.autoFitToBounds) 1.12f else 1.2f).sp,
+                        modifier = if (edit.autoFitToBounds) Modifier.fillMaxWidth() else Modifier
                     )
                 }
             }
@@ -1040,12 +1169,16 @@ private fun PdfSinglePageSurface(
                             width = if (activeTool == PdfEditorTool.IMAGES) 1.5.dp else 0.dp,
                             color = if (activeTool == PdfEditorTool.IMAGES) MaterialTheme.colorScheme.primary else Color.Transparent
                         )
-                        .pointerInput(imgEdit.id) {
-                            detectDragGestures { change, dragAmount ->
-                                change.consume()
-                                onMoveImageEdit(imgEdit.id, dragAmount.x / pageW, dragAmount.y / pageH)
-                            }
-                        }
+                        .then(
+                            if (activeTool == PdfEditorTool.IMAGES) {
+                                Modifier.pointerInput(imgEdit.id) {
+                                    detectDragGestures { change, dragAmount ->
+                                        change.consume()
+                                        latestOnMoveImage(imgEdit.id, dragAmount.x / latestPageW, dragAmount.y / latestPageH)
+                                    }
+                                }
+                            } else Modifier
+                        )
                 ) {
                     Image(
                         bitmap = imgEdit.bitmap.asImageBitmap(),
@@ -1090,20 +1223,21 @@ private fun PdfSinglePageSurface(
                             }
                         }
 
-                        // Smooth bottom-right corner drag-resize handle
+                        // Smooth bottom-right corner drag-resize handle anchored to top-left
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .size(24.dp)
+                                .size(28.dp)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.primary)
                                 .pointerInput(imgEdit.id) {
                                     detectDragGestures { change, dragAmount ->
                                         change.consume()
-                                        val delta = (dragAmount.x + dragAmount.y) * 0.5f
-                                        val denom = max(currentPxW, 48f)
-                                        val scaleDelta = (1f + delta / denom).coerceIn(0.85f, 1.2f)
-                                        onResizeImageEdit(imgEdit.id, scaleDelta)
+                                        latestOnResizeCorner(
+                                            imgEdit.id,
+                                            dragAmount.x / latestPageW,
+                                            dragAmount.y / latestPageH
+                                        )
                                     }
                                 },
                             contentAlignment = Alignment.Center
@@ -1112,7 +1246,7 @@ private fun PdfSinglePageSurface(
                                 imageVector = Icons.Default.OpenInFull,
                                 contentDescription = null,
                                 tint = Color.White,
-                                modifier = Modifier.size(12.dp)
+                                modifier = Modifier.size(13.dp)
                             )
                         }
                     }

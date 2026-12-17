@@ -328,4 +328,26 @@
     <string name="showing_whole_storage_results">Showing %1$d results from whole storage</string>
     <string name="reset_zoom">Reset zoom</string>
     <string name="no_subfolders_label">No subfolders inside this folder</string>
+    <string name="action_save">Save</string>
+    <string name="translate_action">Translate</string>
+    <string name="translate_dialog_title">Translate Document</string>
+    <string name="translate_detected_label">Detected language:</string>
+    <string name="translate_auto_detect">Auto-detect</string>
+    <string name="translate_source_label">Source Language</string>
+    <string name="translate_target_label">Target Language</string>
+    <string name="translate_scope_label">Pages to Translate</string>
+    <string name="translate_scope_all_pages">All Pages (%1$d)</string>
+    <string name="translate_scope_current_page">Current Page (p. %1$d)</string>
+    <string name="translate_preserves_layout_hint">Preserves document structure, sentence meaning, and localized abbreviations while leaving all images untouched.</string>
+    <string name="translate_start_button">Translate</string>
+    <string name="translate_revert_original">Restore Original</string>
+    <string name="translate_preparing">Preparing document text…</string>
+    <string name="translate_progress_segments">Translating %1$d / %2$d…</string>
+    <string name="translate_no_text_found">No translatable text found in this document.</string>
+    <string name="translate_banner_done">Translated → %1$s</string>
+    <string name="save_translated_title">Save Translated Document</string>
+    <string name="save_translated_message">Choose how to save the %1$s translation: keep the original file and save a copy, or overwrite the original file.</string>
+    <string name="save_as_copy_button">Save as Copy</string>
+    <string name="save_as_original_button">Save as Original File</string>
+    <string name="more_export_options">More Export Options…</string>
 </resources>

@@ -9,14 +9,14 @@ data class NormalizedRect(
     val right: Float,
     val bottom: Float
 ) {
-    val width: Float get() = (right - left).coerceAtLeast(0.01f)
-    val height: Float get() = (bottom - top).coerceAtLeast(0.01f)
+    val width: Float get() = (right - left).coerceAtLeast(0.004f)
+    val height: Float get() = (bottom - top).coerceAtLeast(0.004f)
 
     fun clamped(): NormalizedRect {
-        val l = left.coerceIn(0f, 0.98f)
-        val t = top.coerceIn(0f, 0.98f)
-        val r = right.coerceIn(l + 0.02f, 1f)
-        val b = bottom.coerceIn(t + 0.02f, 1f)
+        val l = left.coerceIn(0f, 0.995f)
+        val t = top.coerceIn(0f, 0.995f)
+        val r = right.coerceIn(l + 0.005f, 1f)
+        val b = bottom.coerceIn(t + 0.005f, 1f)
         return NormalizedRect(l, t, r, b)
     }
 
@@ -42,7 +42,9 @@ data class ExtractedTextBlock(
     val estimatedFontSizePt: Float = 12f,
     val isBold: Boolean = false,
     val isItalic: Boolean = false,
-    val horizontalAlign: Int = 0
+    val horizontalAlign: Int = 0,
+    val textColorArgb: Int? = null,
+    val isMarkerOnly: Boolean = false
 )
 
 data class PdfTextEditItem(

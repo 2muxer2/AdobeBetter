@@ -95,13 +95,18 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontSynthesis
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -902,6 +907,19 @@ private fun PdfSinglePageSurface(
 
     val livePoints = remember { mutableStateListOf<NormalizedPoint>() }
     val textMeasurer = rememberTextMeasurer()
+    val assetManager = LocalContext.current.assets
+    val pdfRegularFont = remember(assetManager) {
+        FontFamily(Font("fonts/LiberationSans-Regular.ttf", assetManager, FontWeight.Normal, FontStyle.Normal))
+    }
+    val pdfBoldFont = remember(assetManager) {
+        FontFamily(Font("fonts/LiberationSans-Bold.ttf", assetManager, FontWeight.Normal, FontStyle.Normal))
+    }
+    val pdfItalicFont = remember(assetManager) {
+        FontFamily(Font("fonts/LiberationSans-Italic.ttf", assetManager, FontWeight.Normal, FontStyle.Normal))
+    }
+    val pdfBoldItalicFont = remember(assetManager) {
+        FontFamily(Font("fonts/LiberationSans-BoldItalic.ttf", assetManager, FontWeight.Normal, FontStyle.Normal))
+    }
 
     Surface(
         shape = RoundedCornerShape(4.dp),
@@ -1054,6 +1072,22 @@ private fun PdfSinglePageSurface(
             val ptScale = pageW / displayedW.coerceAtLeast(100).toFloat()
 
             textEdits.forEach { edit ->
+                // 1. Erase original text bounds independently from the (possibly expanded) translated text box
+                val coverRect = edit.originalRect
+                val coverColor = edit.bgColorArgb
+                if (coverRect != null && coverColor != null) {
+                    val cx = (coverRect.left * pageW).roundToInt()
+                    val cy = (coverRect.top * pageH).roundToInt()
+                    val cw = with(density) { (coverRect.width * pageW).coerceAtLeast(4f).toDp() }
+                    val ch = with(density) { (coverRect.height * pageH).coerceAtLeast(4f).toDp() }
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(cx, cy) }
+                            .size(cw, ch)
+                            .background(Color(coverColor))
+                    )
+                }
+
                 val tx = (edit.rect.left * pageW).roundToInt()
                 val ty = (edit.rect.top * pageH).roundToInt()
                 val boxPxW = (edit.rect.width * pageW).coerceAtLeast(8f)
@@ -1061,43 +1095,60 @@ private fun PdfSinglePageSurface(
                 val tw = with(density) { boxPxW.toDp() }
                 val th = with(density) { boxPxH.toDp() }
 
-                val baseFontSp = (edit.fontSizePt * ptScale / density.fontScale).coerceIn(5.5f, 36f)
-                val fittedFontSp = remember(
+                val chosenFontFamily = when {
+                    edit.isBold && edit.isItalic -> pdfBoldItalicFont
+                    edit.isBold -> pdfBoldFont
+                    edit.isItalic -> pdfItalicFont
+                    else -> pdfRegularFont
+                }
+
+                val baseFontPx = edit.fontSizePt.coerceIn(5.0f, 48.0f) * ptScale
+                val availW = boxPxW.roundToInt().coerceAtLeast(8)
+                val availH = boxPxH.roundToInt().coerceAtLeast(6)
+                val fittedFontPx = remember(
                     edit.id,
                     edit.text,
                     edit.fontSizePt,
                     edit.isBold,
                     edit.isItalic,
                     edit.autoFitToBounds,
-                    boxPxW,
-                    boxPxH,
-                    baseFontSp
+                    availW,
+                    availH,
+                    baseFontPx,
+                    density.density,
+                    density.fontScale,
+                    chosenFontFamily
                 ) {
                     if (!edit.autoFitToBounds || edit.text.isBlank()) {
-                        baseFontSp
+                        baseFontPx
                     } else {
-                        val availW = (boxPxW - 4f).roundToInt().coerceAtLeast(8)
-                        val availH = (boxPxH + 2f).roundToInt().coerceAtLeast(6)
-                        val minSp = (baseFontSp * 0.45f).coerceAtLeast(4.2f)
-                        var candidateSp = baseFontSp
-                        while (candidateSp > minSp) {
+                        val minPx = (baseFontPx * 0.40f).coerceAtLeast(3.5f * ptScale)
+                        val stepPx = (0.35f * ptScale).coerceAtLeast(0.4f)
+                        var candidatePx = baseFontPx
+                        while (candidatePx > minPx) {
                             val measured = textMeasurer.measure(
                                 text = edit.text,
                                 style = TextStyle(
-                                    fontSize = candidateSp.sp,
-                                    lineHeight = (candidateSp * 1.12f).sp,
-                                    fontWeight = if (edit.isBold) FontWeight.Bold else FontWeight.Normal,
-                                    fontStyle = if (edit.isItalic) FontStyle.Italic else FontStyle.Normal,
-                                    fontFamily = FontFamily.SansSerif
+                                    fontSize = with(density) { candidatePx.toSp() },
+                                    lineHeight = with(density) { (candidatePx * 1.15f).toSp() },
+                                    fontFamily = chosenFontFamily,
+                                    fontWeight = FontWeight.Normal,
+                                    fontStyle = FontStyle.Normal,
+                                    fontSynthesis = FontSynthesis.None,
+                                    platformStyle = PlatformTextStyle(includeFontPadding = false),
+                                    lineHeightStyle = LineHeightStyle(
+                                        alignment = LineHeightStyle.Alignment.Proportional,
+                                        trim = LineHeightStyle.Trim.None
+                                    )
                                 ),
                                 constraints = Constraints(maxWidth = availW)
                             )
                             if (measured.size.height <= availH && !measured.didOverflowWidth) {
                                 break
                             }
-                            candidateSp = (candidateSp - 0.5f).coerceAtLeast(minSp)
+                            candidatePx = (candidatePx - stepPx).coerceAtLeast(minPx)
                         }
-                        candidateSp
+                        candidatePx
                     }
                 }
 
@@ -1120,7 +1171,7 @@ private fun PdfSinglePageSurface(
                             }
                         )
                         .background(
-                            color = edit.bgColorArgb?.let { Color(it) } ?: Color.Transparent,
+                            color = if (coverRect != null) Color.Transparent else (coverColor?.let { Color(it) } ?: Color.Transparent),
                             shape = RoundedCornerShape(if (edit.autoFitToBounds) 0.dp else 3.dp)
                         )
                         .then(
@@ -1136,18 +1187,30 @@ private fun PdfSinglePageSurface(
                                     .clickable { onEditTextRequest(edit, false) }
                             } else Modifier
                         )
-                        .padding(horizontal = if (edit.autoFitToBounds) 1.dp else 2.dp),
-                    contentAlignment = if (align == TextAlign.Center) Alignment.TopCenter else Alignment.TopStart
+                        .padding(horizontal = if (edit.autoFitToBounds) 0.dp else 2.dp),
+                    contentAlignment = when (align) {
+                        TextAlign.Center -> Alignment.TopCenter
+                        TextAlign.End -> Alignment.TopEnd
+                        else -> Alignment.TopStart
+                    }
                 ) {
                     Text(
                         text = edit.text,
-                        color = Color(edit.colorArgb),
-                        fontSize = fittedFontSp.sp,
-                        fontWeight = if (edit.isBold) FontWeight.Bold else FontWeight.Normal,
-                        fontStyle = if (edit.isItalic) FontStyle.Italic else FontStyle.Normal,
-                        fontFamily = FontFamily.SansSerif,
-                        textAlign = align,
-                        lineHeight = (fittedFontSp * if (edit.autoFitToBounds) 1.12f else 1.2f).sp,
+                        style = TextStyle(
+                            color = Color(edit.colorArgb),
+                            fontSize = with(density) { fittedFontPx.toSp() },
+                            lineHeight = with(density) { (fittedFontPx * if (edit.autoFitToBounds) 1.15f else 1.2f).toSp() },
+                            fontFamily = chosenFontFamily,
+                            fontWeight = FontWeight.Normal,
+                            fontStyle = FontStyle.Normal,
+                            fontSynthesis = FontSynthesis.None,
+                            textAlign = align,
+                            platformStyle = PlatformTextStyle(includeFontPadding = false),
+                            lineHeightStyle = LineHeightStyle(
+                                alignment = LineHeightStyle.Alignment.Proportional,
+                                trim = LineHeightStyle.Trim.None
+                            )
+                        ),
                         modifier = if (edit.autoFitToBounds) Modifier.fillMaxWidth() else Modifier
                     )
                 }

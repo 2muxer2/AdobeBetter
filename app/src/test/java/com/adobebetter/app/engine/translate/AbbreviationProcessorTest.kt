@@ -72,6 +72,15 @@ class AbbreviationProcessorTest {
             targetLanguage = TranslationLanguage.ENGLISH
         )
         assertEquals("See fig. 3 (weight 250 g)", outEn)
+
+        val outYear = AbbreviationProcessor.postProcessTranslation(
+            original = "Отчет за 2024 г. утверждён.",
+            translated = "Report for 2024 г. approved.",
+            sourceCode = "ru",
+            targetLanguage = TranslationLanguage.ENGLISH
+        )
+        assertFalse(outYear.contains("2024 g."))
+        assertEquals("Report for 2024 yr. approved.", outYear)
     }
 
     @Test

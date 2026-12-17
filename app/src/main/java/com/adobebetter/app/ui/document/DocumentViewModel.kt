@@ -610,7 +610,7 @@ class DocumentViewModel(application: Application) : AndroidViewModel(application
                         val origIdx = desc?.originalPageIndex ?: pageIdx
                         val pageBlocks = _extractedTextBlocks.value[pageIdx]
                             ?: pdfTextExtractor.extractTextBlocksForPage(item, origIdx, _pdfPassword.value)
-                        val pageSample = pageBlocks.joinToString(" ") { it.text }.trim()
+                        val pageSample = pageBlocks.filterNot { it.isMarkerOnly }.joinToString(" ") { it.text }.trim()
                         if (pageSample.length >= 25) pageSample else pdfTextExtractor.extractAllText(item, _pdfPassword.value)
                     }
                     DocumentType.TEXT, DocumentType.UNKNOWN -> {
@@ -713,8 +713,9 @@ class DocumentViewModel(application: Application) : AndroidViewModel(application
                         val cachedMapUpdate = _extractedTextBlocks.value.toMutableMap()
                         for ((dispIdx, origIdx) in pagePairs) {
                             val blocks = extractedByOrig[origIdx].orEmpty()
-                            cachedMapUpdate[dispIdx] = blocks
+                            cachedMapUpdate[dispIdx] = blocks.filterNot { it.isMarkerOnly }
                             for (blk in blocks) {
+                                if (blk.isMarkerOnly) continue
                                 val blkIndex = blockMeta.size
                                 blockMeta.add(Triple(dispIdx, origIdx, blk))
                                 val prep = AbbreviationProcessor.preparePdfBlock(blk.text)
@@ -760,8 +761,10 @@ class DocumentViewModel(application: Application) : AndroidViewModel(application
                         }
 
                         val pageBitmapsByOrig = HashMap<Int, Bitmap?>(origIndices.size)
+                        val pageHeightPtByOrig = HashMap<Int, Float>(origIndices.size)
                         for (origIdx in origIndices) {
                             pageBitmapsByOrig[origIdx] = pdfRenderEngine.renderPage(origIdx, 1080)
+                            pageHeightPtByOrig[origIdx] = pdfRenderEngine.getPageDimensions(origIdx).heightPt.toFloat()
                         }
 
                         val newEdits = mutableListOf<PdfTextEditItem>()
@@ -776,17 +779,28 @@ class DocumentViewModel(application: Application) : AndroidViewModel(application
                                 "${seg.prefix}$coreOut${seg.suffix}"
                             }.joinToString("\n")
 
+                            val pageBitmap = pageBitmapsByOrig[origIdx]
                             val (bgColor, fgColor) = pdfTextExtractor.sampleBlockColors(
-                                pageBitmapsByOrig[origIdx],
-                                block.rect
+                                pageBitmap = pageBitmap,
+                                rect = block.rect,
+                                preferredFgArgb = block.textColorArgb
+                            )
+                            val nonBgImages = imageRectsByOrig[origIdx].orEmpty().filter { it.width * it.height < 0.70f }
+                            val (coverRect, layoutRect) = pdfTextExtractor.computeSafeBlockRectsWithBitmap(
+                                block = block,
+                                allPageBlocks = extractedByOrig[origIdx].orEmpty(),
+                                nonBgImages = nonBgImages,
+                                pageBitmap = pageBitmap,
+                                bgColorArgb = bgColor,
+                                pageHeightPt = pageHeightPtByOrig[origIdx] ?: 842f
                             )
 
                             newEdits.add(
                                 PdfTextEditItem(
                                     pageIndex = dispIdx,
                                     targetBlockId = block.id,
-                                    originalRect = block.rect,
-                                    rect = block.rect,
+                                    originalRect = coverRect,
+                                    rect = layoutRect,
                                     text = rebuiltText,
                                     fontSizePt = block.estimatedFontSizePt,
                                     colorArgb = fgColor,

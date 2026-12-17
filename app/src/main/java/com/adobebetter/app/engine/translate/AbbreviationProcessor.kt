@@ -148,7 +148,7 @@ object AbbreviationProcessor {
     )
 
     private val numberUnitPairRegex = Regex(
-        """(\b\d+(?:[.,]\d+)?\s+)(kg|mg|cm|mm|km|ml|g|кг|мг|см|мм|км|мл|гр|г)(?=[\s.,;:)!?\]]|$)""",
+        """(\b\d+(?:[.,]\d+)?\s+)(kg|mg|cm|mm|km|ml|кг|мг|см|мм|км|мл|гр|g(?!\.)|г(?!\.))(?=[\s.,;:)!?\]]|$)""",
         RegexOption.IGNORE_CASE
     )
 

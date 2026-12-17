@@ -348,7 +348,7 @@ class PdfEditEngine(private val context: Context) {
                 val bgArgb = textEdit.bgColorArgb
                 if (bgArgb != null) {
                     cs.saveGraphicsState()
-                    val pad = if (textEdit.autoFitToBounds) 0.6f else 1.5f
+                    val pad = if (textEdit.autoFitToBounds) 0.4f else 1.5f
                     setNonStrokingArgb(cs, bgArgb)
                     val alpha = Color.alpha(bgArgb) / 255f
                     if (alpha < 0.99f) {
@@ -377,7 +377,7 @@ class PdfEditEngine(private val context: Context) {
                             text = textEdit.text,
                             font = font,
                             initialFontSizePt = textEdit.fontSizePt,
-                            maxWidthPt = max(12f, boxW - 2f),
+                            maxWidthPt = max(10f, boxW - 1f),
                             maxHeightPt = boxH
                         )
                     } else {
@@ -402,7 +402,7 @@ class PdfEditEngine(private val context: Context) {
                     cs.transform(Matrix(cosR, sinR, -sinR, cosR, topLeftPdf.x, topLeftPdf.y))
 
                     if (textEdit.autoFitToBounds) {
-                        cs.addRect(-0.5f, -boxH - 0.5f, boxW + 1f, boxH + 1f)
+                        cs.addRect(-0.5f, -boxH - 1.5f, boxW + 1.5f, boxH + 2.0f)
                         cs.clip()
                     }
 
@@ -420,7 +420,7 @@ class PdfEditEngine(private val context: Context) {
                                 val w = measureWidth(line, font, fittedFontSize)
                                 (boxW - w - 1f).coerceAtLeast(0.5f)
                             }
-                            else -> if (textEdit.autoFitToBounds) 1f else 2f
+                            else -> if (textEdit.autoFitToBounds) 0.5f else 2f
                         }
                         if (line.isNotEmpty()) {
                             cs.setTextMatrix(Matrix.getTranslateInstance(lineX, baselineY))
@@ -510,21 +510,25 @@ class PdfEditEngine(private val context: Context) {
         maxWidthPt: Float,
         maxHeightPt: Float
     ): Triple<Float, List<String>, Float> {
-        val startSize = initialFontSizePt.coerceIn(5.5f, 48f)
-        val minSize = (startSize * 0.45f).coerceAtLeast(4.5f)
+        val startSize = initialFontSizePt.coerceIn(5.0f, 48f)
+        val minSize = (startSize * 0.40f).coerceAtLeast(3.5f)
+        val leadingFactor = 1.15f
         var size = startSize
 
         while (true) {
             val wrapped = wrapTextToWidth(text, font, size, maxWidthPt)
-            val leadingFactor = if (wrapped.size > 1) 1.12f else 1.0f
-            val totalHeight = wrapped.size * size * leadingFactor
-            if (totalHeight <= maxHeightPt * 1.05f || size <= minSize) {
+            val totalHeight = if (wrapped.size <= 1) {
+                size * 1.18f
+            } else {
+                ((wrapped.size - 1) * leadingFactor + 1.18f) * size
+            }
+            if (totalHeight <= maxHeightPt * 1.02f || size <= minSize) {
                 return Triple(size, wrapped, leadingFactor)
             }
-            size = (size - 0.6f).coerceAtLeast(minSize)
+            size = (size - 0.35f).coerceAtLeast(minSize)
             if (size == minSize) {
                 val tightWrapped = wrapTextToWidth(text, font, size, maxWidthPt)
-                return Triple(size, tightWrapped, if (tightWrapped.size > 1) 1.06f else 1.0f)
+                return Triple(size, tightWrapped, leadingFactor)
             }
         }
     }

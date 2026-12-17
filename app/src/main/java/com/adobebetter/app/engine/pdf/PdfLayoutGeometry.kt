@@ -1,14 +1,63 @@
 package com.adobebetter.app.engine.pdf
 
+import com.adobebetter.app.data.model.ExtractedTextBlock
 import com.adobebetter.app.data.model.NormalizedRect
+import com.adobebetter.app.data.model.PdfFontFamily
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
+
+data class FittedBlockMetric(
+    val id: String,
+    val groupSignature: String,
+    val originalSize: Float,
+    val fittedSize: Float,
+    val rect: NormalizedRect
+)
 
 object PdfLayoutGeometry {
 
     private val pureSymbolMarkerRegex = Regex("""^[•▪◦●○■□◆◇►▸‣⁃–—\-*·§]+$""")
     private val singleCharBulletGlyphs = setOf('o', 'O', 'l', 'n', 'q', 'u', 'v', 'p', 'x', 'Ø')
+    private val shortColumnPrefixRegex = Regex("""^(?:\d{1,6}[.)]?|[a-zA-Z][.)]|[•▪◦●○■□◆◇►▸‣⁃–—\-*·§oOl])$""")
+
+    private val monoKeywords = listOf(
+        "mono", "courier", "consolas", "menlo", "inconsolata", "fira code", "jetbrains", "typewriter"
+    )
+    private val sansKeywords = listOf(
+        "sans", "arial", "calibri", "helvetica", "verdana", "tahoma", "segoe", "roboto",
+        "inter", "trebuchet", "candara", "corbel", "aptos", "lato", "montserrat", "gothic",
+        "futura", "gill", "myriad", "ubuntu", "open sans", "noto sans"
+    )
+    private val serifKeywords = listOf(
+        "serif", "times", "cambria", "georgia", "garamond", "palatino", "book", "century",
+        "minion", "constantia", "charter", "baskerville", "roman", "cmr", "lmroman"
+    )
+
+    fun classifyPdfFontFamily(
+        fontNameLower: String,
+        isSerifFlag: Boolean,
+        isFixedPitchFlag: Boolean
+    ): PdfFontFamily {
+        val clean = fontNameLower.substringAfter('+').lowercase()
+        if (isFixedPitchFlag || monoKeywords.any { clean.contains(it) }) {
+            return PdfFontFamily.MONO
+        }
+        if (sansKeywords.any { clean.contains(it) }) {
+            return PdfFontFamily.SANS
+        }
+        if (isSerifFlag || serifKeywords.any { clean.contains(it) }) {
+            return PdfFontFamily.SERIF
+        }
+        return PdfFontFamily.SANS
+    }
+
+    fun isShortColumnPrefix(text: String): Boolean {
+        val t = text.trim()
+        if (t.length !in 1..8) return false
+        return shortColumnPrefixRegex.matches(t)
+    }
 
     fun isStandaloneBulletMarker(
         text: String,
@@ -37,6 +86,101 @@ object PdfLayoutGeometry {
         if (sharesLeftMargin) return false
         val centerX = (blockLeft + blockRight) / 2f
         return abs(centerX - pageWidth / 2f) < pageWidth * 0.025f && blockLeft > pageWidth * 0.18f
+    }
+
+    fun harmonizeExtractedFontSizes(blocks: List<ExtractedTextBlock>): List<ExtractedTextBlock> {
+        val nonMarkerIndices = blocks.indices.filter { !blocks[it].isMarkerOnly }
+        if (nonMarkerIndices.size < 2) return blocks
+
+        val sorted = nonMarkerIndices.sortedBy { blocks[it].estimatedFontSizePt }
+        val clusters = mutableListOf<MutableList<Int>>()
+        for (idx in sorted) {
+            val sz = blocks[idx].estimatedFontSizePt
+            val lastCluster = clusters.lastOrNull()
+            if (lastCluster == null) {
+                clusters.add(mutableListOf(idx))
+            } else {
+                val anchorSz = blocks[lastCluster.first()].estimatedFontSizePt
+                val prevSz = blocks[lastCluster.last()].estimatedFontSizePt
+                if (sz - prevSz <= 0.75f && sz - anchorSz <= 1.0f) {
+                    lastCluster.add(idx)
+                } else {
+                    clusters.add(mutableListOf(idx))
+                }
+            }
+        }
+
+        val adjusted = blocks.toMutableList()
+        for (cluster in clusters) {
+            val weighted = cluster
+                .map { idx ->
+                    val b = blocks[idx]
+                    val w = b.text.count { !it.isWhitespace() }.coerceAtLeast(1)
+                    b.estimatedFontSizePt to w
+                }
+                .sortedBy { it.first }
+            val totalWeight = weighted.sumOf { it.second }
+            var acc = 0
+            var med = weighted.first().first
+            for ((sz, w) in weighted) {
+                acc += w
+                if (acc * 2 >= totalWeight) {
+                    med = sz
+                    break
+                }
+            }
+            val snapped = ((med * 2f).roundToInt() / 2f).coerceIn(5.0f, 48.0f)
+            for (idx in cluster) {
+                adjusted[idx] = adjusted[idx].copy(estimatedFontSizePt = snapped)
+            }
+        }
+        return adjusted
+    }
+
+    fun harmonizeFittedSizes(metrics: List<FittedBlockMetric>): Map<String, Float> {
+        if (metrics.isEmpty()) return emptyMap()
+        val result = HashMap<String, Float>(metrics.size)
+        val bySignature = metrics.groupBy { it.groupSignature }
+
+        for ((_, group) in bySignature) {
+            if (group.size < 2) {
+                group.forEach { result[it.id] = it.fittedSize }
+                continue
+            }
+            val sorted = group.sortedBy { it.rect.top }
+            val runs = mutableListOf<MutableList<FittedBlockMetric>>()
+            for (item in sorted) {
+                val curRun = runs.lastOrNull()
+                if (curRun == null) {
+                    runs.add(mutableListOf(item))
+                } else {
+                    val prev = curRun.last()
+                    val anchorLeft = curRun.first().rect.left
+                    val sameMargin = abs(item.rect.left - anchorLeft) <= 0.06f ||
+                        abs(item.rect.left - prev.rect.left) <= 0.06f
+                    val closeVertically = (item.rect.top - prev.rect.bottom) <= 0.14f
+                    if (sameMargin && closeVertically) {
+                        curRun.add(item)
+                    } else {
+                        runs.add(mutableListOf(item))
+                    }
+                }
+            }
+
+            for (run in runs) {
+                if (run.size < 2) {
+                    run.forEach { result[it.id] = it.fittedSize }
+                } else {
+                    val minFitted = run.minOf { it.fittedSize }
+                    val floor = run.first().originalSize * 0.80f
+                    val target = max(minFitted, floor)
+                    for (item in run) {
+                        result[item.id] = min(item.fittedSize, target)
+                    }
+                }
+            }
+        }
+        return result
     }
 
     fun computeSafeBlockRects(

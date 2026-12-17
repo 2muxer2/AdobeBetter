@@ -34,6 +34,12 @@ data class NormalizedPoint(
     val y: Float
 )
 
+enum class PdfFontFamily {
+    SANS,
+    SERIF,
+    MONO
+}
+
 data class ExtractedTextBlock(
     val id: String = UUID.randomUUID().toString(),
     val pageIndex: Int,
@@ -44,7 +50,8 @@ data class ExtractedTextBlock(
     val isItalic: Boolean = false,
     val horizontalAlign: Int = 0,
     val textColorArgb: Int? = null,
-    val isMarkerOnly: Boolean = false
+    val isMarkerOnly: Boolean = false,
+    val fontFamily: PdfFontFamily = PdfFontFamily.SANS
 )
 
 data class PdfTextEditItem(
@@ -61,7 +68,8 @@ data class PdfTextEditItem(
     val isItalic: Boolean = false,
     val autoFitToBounds: Boolean = false,
     val horizontalAlign: Int = 0,
-    val isTranslationOverlay: Boolean = false
+    val isTranslationOverlay: Boolean = false,
+    val fontFamily: PdfFontFamily = PdfFontFamily.SANS
 )
 
 data class ExtractedPdfImage(

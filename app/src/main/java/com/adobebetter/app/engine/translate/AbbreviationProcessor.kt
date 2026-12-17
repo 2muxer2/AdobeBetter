@@ -155,6 +155,40 @@ object AbbreviationProcessor {
     private val abbrAfterLeadRegex = Regex("""^(\s*)(.*?)(\s*)$""")
     private val standaloneWithSuffixRegex = Regex("""^([(\["«„]*)([^0-9\s].*?|[№])(\s*(?:[\dIVX]+(?:[.\-/][\dA-Za-z]+)*)?)\s*([:.,;)\]"»“!?]*)$""")
 
+    private val explicitSourceAbbrTokens = setOf("viz", "ks", "№", "кол-во")
+    private val acronymSourceTokens = setOf("vat", "dph", "ндс")
+    private val softOrHardHyphenWrapRegex = Regex("""(\p{L})[-\u00AD]\n(\p{Ll})""")
+
+    fun normalizeForTranslation(raw: String): String {
+        val normalized = raw
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+            .replace("\u200B", "")
+            .replace("\uFEFF", "")
+            .replace("ﬁ", "fi")
+            .replace("ﬂ", "fl")
+            .replace("ﬀ", "ff")
+            .replace("ﬃ", "ffi")
+            .replace("ﬄ", "ffl")
+        val rejoined = softOrHardHyphenWrapRegex.replace(normalized) { m ->
+            "${m.groupValues[1]}${m.groupValues[2]}"
+        }
+        return rejoined.replace("\u00AD", "")
+    }
+
+    private fun isSourceAbbreviationToken(token: String, rawCandidate: String = token): Boolean {
+        val trimmed = token.trim()
+        if (trimmed.isEmpty()) return false
+        if (trimmed.contains('.') || trimmed.contains('/')) return true
+        val lower = trimmed.lowercase(Locale.ROOT)
+        if (lower in explicitSourceAbbrTokens) return true
+        val letters = rawCandidate.filter { it.isLetter() }
+        if (lower in acronymSourceTokens && letters.isNotEmpty() && letters.all { it.isUpperCase() }) {
+            return true
+        }
+        return false
+    }
+
     fun isTranslatableText(text: String): Boolean {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return false
@@ -172,14 +206,12 @@ object AbbreviationProcessor {
 
     fun preparePdfBlock(rawText: String): PreparedBlock {
         val normalized = rawText.replace("\r\n", "\n").replace('\r', '\n')
-        val dehyphenated = softHyphenWrapRegex.replace(normalized) { m ->
-            "${m.groupValues[1]}${m.groupValues[2]}"
-        }
-        val lines = dehyphenated.split('\n')
+        val cleaned = normalizeForTranslation(rawText)
+        val lines = cleaned.split('\n')
         if (lines.size <= 1) {
             return PreparedBlock(
-                lines = listOf(splitLeadingBulletAndTrim(dehyphenated)),
-                joinedProse = dehyphenated != normalized
+                lines = listOf(splitLeadingBulletAndTrim(cleaned)),
+                joinedProse = cleaned != normalized
             )
         }
 
@@ -210,8 +242,8 @@ object AbbreviationProcessor {
 
     fun preparePlainTextDocument(fullText: String): PreparedTextDocument {
         val lineSep = if (fullText.contains("\r\n")) "\r\n" else "\n"
-        val normalized = fullText.replace("\r\n", "\n").replace('\r', '\n')
-        val rawLines = normalized.split('\n')
+        val cleaned = normalizeForTranslation(fullText)
+        val rawLines = cleaned.split('\n')
 
         val outLines = ArrayList<TextDocLine>(rawLines.size)
         val segments = mutableListOf<String>()
@@ -296,11 +328,12 @@ object AbbreviationProcessor {
         val searchLangs = candidateLanguages(sourceCode)
         for (candidate in matchCandidates) {
             val candidateNorm = candidate.lowercase(Locale.ROOT).replace(Regex("""\s+"""), " ")
+            if (!isSourceAbbreviationToken(candidateNorm, candidate)) continue
             for (entry in entries) {
                 if (entry.requireUnitContext) continue
                 val matched = searchLangs.any { lang ->
                     entry.formsFor(lang).any { form ->
-                        form.lowercase(Locale.ROOT) == candidateNorm
+                        isSourceAbbreviationToken(form, candidate) && form.lowercase(Locale.ROOT) == candidateNorm
                     }
                 }
                 if (matched) {
@@ -370,9 +403,14 @@ object AbbreviationProcessor {
                 val targetForm = entry.canonicalFor(targetLanguage)
                 for (srcForm in entry.formsFor(lang)) {
                     if (srcForm.equals(targetForm, ignoreCase = true)) continue
-                    if (srcForm.length <= 2 && !srcForm.endsWith('.') && srcForm != "№") continue
-                    // Only substitute when original actually contained this source abbreviation OR when source script differs
-                    if (!original.contains(srcForm, ignoreCase = true)) continue
+                    if (!isSourceAbbreviationToken(srcForm, original)) continue
+                    if (srcForm.lowercase(Locale.ROOT) in acronymSourceTokens) {
+                        if (!Regex("""\b${Regex.escape(srcForm.uppercase(Locale.ROOT))}\b""").containsMatchIn(original)) {
+                            continue
+                        }
+                    } else if (!original.contains(srcForm, ignoreCase = true)) {
+                        continue
+                    }
 
                     val regex = buildBoundaryRegex(srcForm)
                     out = regex.replace(out) { m ->

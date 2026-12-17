@@ -115,6 +115,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adobebetter.app.R
+import android.content.res.AssetManager
 import com.adobebetter.app.data.model.EffectiveFileSettings
 import com.adobebetter.app.data.model.ExtractedPdfImage
 import com.adobebetter.app.data.model.ExtractedTextBlock
@@ -122,13 +123,16 @@ import com.adobebetter.app.data.model.NormalizedPoint
 import com.adobebetter.app.data.model.NormalizedRect
 import com.adobebetter.app.data.model.PageColorFilter
 import com.adobebetter.app.data.model.PdfEditorTool
+import com.adobebetter.app.data.model.PdfFontFamily
 import com.adobebetter.app.data.model.PdfImageEditItem
 import com.adobebetter.app.data.model.PdfPageDescriptor
 import com.adobebetter.app.data.model.PdfStrokePath
 import com.adobebetter.app.data.model.PdfTextEditItem
 import com.adobebetter.app.data.model.PendingPdfEdits
 import com.adobebetter.app.data.model.ReadingMode
+import com.adobebetter.app.engine.pdf.FittedBlockMetric
 import com.adobebetter.app.engine.pdf.PageDimensions
+import com.adobebetter.app.engine.pdf.PdfLayoutGeometry
 import com.adobebetter.app.engine.pdf.PdfRenderEngine
 import com.adobebetter.app.engine.pdf.PdfSearchMatch
 import kotlinx.coroutines.delay
@@ -136,6 +140,56 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
+
+private class PdfFaceSetCompose(
+    val regular: FontFamily,
+    val bold: FontFamily,
+    val italic: FontFamily,
+    val boldItalic: FontFamily
+) {
+    fun pick(isBold: Boolean, isItalic: Boolean): FontFamily = when {
+        isBold && isItalic -> boldItalic
+        isBold -> bold
+        isItalic -> italic
+        else -> regular
+    }
+}
+
+private class PdfPreviewFontBundle(
+    private val sans: PdfFaceSetCompose,
+    private val serif: PdfFaceSetCompose,
+    private val mono: PdfFaceSetCompose
+) {
+    fun pick(family: PdfFontFamily, isBold: Boolean, isItalic: Boolean): FontFamily {
+        val set = when (family) {
+            PdfFontFamily.SANS -> sans
+            PdfFontFamily.SERIF -> serif
+            PdfFontFamily.MONO -> mono
+        }
+        return set.pick(isBold, isItalic)
+    }
+
+    companion object {
+        fun load(assetManager: AssetManager): PdfPreviewFontBundle {
+            fun face(prefix: String): PdfFaceSetCompose {
+                fun one(suffix: String): FontFamily = FontFamily(
+                    Font("fonts/$prefix-$suffix.ttf", assetManager, FontWeight.Normal, FontStyle.Normal)
+                )
+                return PdfFaceSetCompose(
+                    regular = one("Regular"),
+                    bold = one("Bold"),
+                    italic = one("Italic"),
+                    boldItalic = one("BoldItalic")
+                )
+            }
+            return PdfPreviewFontBundle(
+                sans = face("LiberationSans"),
+                serif = face("LiberationSerif"),
+                mono = face("LiberationMono")
+            )
+        }
+    }
+}
 
 @Composable
 fun PdfEditorWorkspace(
@@ -221,6 +275,10 @@ fun PdfEditorWorkspace(
 
     val colorFilter = remember(effectiveSettings.colorFilter) {
         buildComposeColorFilter(effectiveSettings.colorFilter)
+    }
+    val assetManager = LocalContext.current.assets
+    val fontBundle = remember(assetManager) {
+        PdfPreviewFontBundle.load(assetManager)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -449,6 +507,7 @@ fun PdfEditorWorkspace(
                                         renderEpoch = renderEpoch,
                                         zoomFactor = settledZoom,
                                         colorFilter = colorFilter,
+                                        fontBundle = fontBundle,
                                         activeTool = activeTool,
                                         extractedBlocks = extractedTextBlocks[pageIdx].orEmpty(),
                                         pageImages = if (pageIdx == currentPageIndex) pageImages else emptyList(),
@@ -508,6 +567,7 @@ fun PdfEditorWorkspace(
                                         renderEpoch = renderEpoch,
                                         zoomFactor = settledZoom,
                                         colorFilter = colorFilter,
+                                        fontBundle = fontBundle,
                                         activeTool = activeTool,
                                         extractedBlocks = extractedTextBlocks[pageIdx].orEmpty(),
                                         pageImages = if (pageIdx == currentPageIndex) pageImages else emptyList(),
@@ -561,6 +621,7 @@ fun PdfEditorWorkspace(
                                         renderEpoch = renderEpoch,
                                         zoomFactor = settledZoom,
                                         colorFilter = colorFilter,
+                                        fontBundle = fontBundle,
                                         activeTool = activeTool,
                                         extractedBlocks = extractedTextBlocks[pageIdx].orEmpty(),
                                         pageImages = if (pageIdx == currentPageIndex) pageImages else emptyList(),
@@ -850,6 +911,7 @@ private fun PdfSinglePageSurface(
     renderEpoch: Int,
     zoomFactor: Float,
     colorFilter: ColorFilter?,
+    fontBundle: PdfPreviewFontBundle,
     activeTool: PdfEditorTool,
     extractedBlocks: List<ExtractedTextBlock>,
     pageImages: List<ExtractedPdfImage>,
@@ -907,19 +969,6 @@ private fun PdfSinglePageSurface(
 
     val livePoints = remember { mutableStateListOf<NormalizedPoint>() }
     val textMeasurer = rememberTextMeasurer()
-    val assetManager = LocalContext.current.assets
-    val pdfRegularFont = remember(assetManager) {
-        FontFamily(Font("fonts/LiberationSans-Regular.ttf", assetManager, FontWeight.Normal, FontStyle.Normal))
-    }
-    val pdfBoldFont = remember(assetManager) {
-        FontFamily(Font("fonts/LiberationSans-Bold.ttf", assetManager, FontWeight.Normal, FontStyle.Normal))
-    }
-    val pdfItalicFont = remember(assetManager) {
-        FontFamily(Font("fonts/LiberationSans-Italic.ttf", assetManager, FontWeight.Normal, FontStyle.Normal))
-    }
-    val pdfBoldItalicFont = remember(assetManager) {
-        FontFamily(Font("fonts/LiberationSans-BoldItalic.ttf", assetManager, FontWeight.Normal, FontStyle.Normal))
-    }
 
     Surface(
         shape = RoundedCornerShape(4.dp),
@@ -1036,7 +1085,8 @@ private fun PdfSinglePageSurface(
                                             fontSizePt = block.estimatedFontSizePt,
                                             isBold = block.isBold,
                                             isItalic = block.isItalic,
-                                            horizontalAlign = block.horizontalAlign
+                                            horizontalAlign = block.horizontalAlign,
+                                            fontFamily = block.fontFamily
                                         ),
                                         false
                                     )
@@ -1071,6 +1121,73 @@ private fun PdfSinglePageSurface(
                 ?: dims.heightPt
             val ptScale = pageW / displayedW.coerceAtLeast(100).toFloat()
 
+            val harmonizedFontPxMap = remember(
+                textEdits,
+                pageW,
+                pageH,
+                ptScale,
+                density.density,
+                density.fontScale,
+                fontBundle
+            ) {
+                val individualPx = HashMap<String, Float>(textEdits.size)
+                val metrics = ArrayList<FittedBlockMetric>(textEdits.size)
+
+                for (edit in textEdits) {
+                    val baseFontPx = edit.fontSizePt.coerceIn(5.0f, 48.0f) * ptScale
+                    if (!edit.autoFitToBounds || edit.text.isBlank()) {
+                        individualPx[edit.id] = baseFontPx
+                        continue
+                    }
+                    val chosenFontFamily = fontBundle.pick(edit.fontFamily, edit.isBold, edit.isItalic)
+                    val availW = (edit.rect.width * pageW).coerceAtLeast(8f).roundToInt().coerceAtLeast(8)
+                    val availH = (edit.rect.height * pageH).coerceAtLeast(6f).roundToInt().coerceAtLeast(6)
+                    val minPx = (baseFontPx * 0.40f).coerceAtLeast(3.5f * ptScale)
+                    val stepPx = (0.35f * ptScale).coerceAtLeast(0.4f)
+                    var candidatePx = baseFontPx
+                    while (candidatePx > minPx) {
+                        val measured = textMeasurer.measure(
+                            text = edit.text,
+                            style = TextStyle(
+                                fontSize = with(density) { candidatePx.toSp() },
+                                lineHeight = with(density) { (candidatePx * 1.15f).toSp() },
+                                fontFamily = chosenFontFamily,
+                                fontWeight = FontWeight.Normal,
+                                fontStyle = FontStyle.Normal,
+                                fontSynthesis = FontSynthesis.None,
+                                platformStyle = PlatformTextStyle(includeFontPadding = false),
+                                lineHeightStyle = LineHeightStyle(
+                                    alignment = LineHeightStyle.Alignment.Proportional,
+                                    trim = LineHeightStyle.Trim.None
+                                )
+                            ),
+                            constraints = Constraints(maxWidth = availW)
+                        )
+                        if (measured.size.height <= availH && !measured.didOverflowWidth) {
+                            break
+                        }
+                        candidatePx = (candidatePx - stepPx).coerceAtLeast(minPx)
+                    }
+                    individualPx[edit.id] = candidatePx
+                    val sig = "${edit.fontFamily}|${if (edit.isBold) 1 else 0}|${if (edit.isItalic) 1 else 0}|${(edit.fontSizePt * 2f).roundToInt()}"
+                    metrics.add(
+                        FittedBlockMetric(
+                            id = edit.id,
+                            groupSignature = sig,
+                            originalSize = baseFontPx,
+                            fittedSize = candidatePx,
+                            rect = edit.rect
+                        )
+                    )
+                }
+
+                val harmonized = PdfLayoutGeometry.harmonizeFittedSizes(metrics)
+                for ((k, v) in harmonized) {
+                    individualPx[k] = v
+                }
+                individualPx
+            }
+
             textEdits.forEach { edit ->
                 // 1. Erase original text bounds independently from the (possibly expanded) translated text box
                 val coverRect = edit.originalRect
@@ -1095,62 +1212,8 @@ private fun PdfSinglePageSurface(
                 val tw = with(density) { boxPxW.toDp() }
                 val th = with(density) { boxPxH.toDp() }
 
-                val chosenFontFamily = when {
-                    edit.isBold && edit.isItalic -> pdfBoldItalicFont
-                    edit.isBold -> pdfBoldFont
-                    edit.isItalic -> pdfItalicFont
-                    else -> pdfRegularFont
-                }
-
-                val baseFontPx = edit.fontSizePt.coerceIn(5.0f, 48.0f) * ptScale
-                val availW = boxPxW.roundToInt().coerceAtLeast(8)
-                val availH = boxPxH.roundToInt().coerceAtLeast(6)
-                val fittedFontPx = remember(
-                    edit.id,
-                    edit.text,
-                    edit.fontSizePt,
-                    edit.isBold,
-                    edit.isItalic,
-                    edit.autoFitToBounds,
-                    availW,
-                    availH,
-                    baseFontPx,
-                    density.density,
-                    density.fontScale,
-                    chosenFontFamily
-                ) {
-                    if (!edit.autoFitToBounds || edit.text.isBlank()) {
-                        baseFontPx
-                    } else {
-                        val minPx = (baseFontPx * 0.40f).coerceAtLeast(3.5f * ptScale)
-                        val stepPx = (0.35f * ptScale).coerceAtLeast(0.4f)
-                        var candidatePx = baseFontPx
-                        while (candidatePx > minPx) {
-                            val measured = textMeasurer.measure(
-                                text = edit.text,
-                                style = TextStyle(
-                                    fontSize = with(density) { candidatePx.toSp() },
-                                    lineHeight = with(density) { (candidatePx * 1.15f).toSp() },
-                                    fontFamily = chosenFontFamily,
-                                    fontWeight = FontWeight.Normal,
-                                    fontStyle = FontStyle.Normal,
-                                    fontSynthesis = FontSynthesis.None,
-                                    platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                    lineHeightStyle = LineHeightStyle(
-                                        alignment = LineHeightStyle.Alignment.Proportional,
-                                        trim = LineHeightStyle.Trim.None
-                                    )
-                                ),
-                                constraints = Constraints(maxWidth = availW)
-                            )
-                            if (measured.size.height <= availH && !measured.didOverflowWidth) {
-                                break
-                            }
-                            candidatePx = (candidatePx - stepPx).coerceAtLeast(minPx)
-                        }
-                        candidatePx
-                    }
-                }
+                val chosenFontFamily = fontBundle.pick(edit.fontFamily, edit.isBold, edit.isItalic)
+                val fittedFontPx = harmonizedFontPxMap[edit.id] ?: (edit.fontSizePt.coerceIn(5.0f, 48.0f) * ptScale)
 
                 val align = when (edit.horizontalAlign) {
                     1 -> TextAlign.Center

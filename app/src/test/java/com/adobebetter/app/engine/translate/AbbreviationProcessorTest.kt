@@ -184,4 +184,31 @@ class AbbreviationProcessorTest {
         assertTrue(zoomedPan.x in -125f..125f)
         assertTrue(zoomedPan.y in -250f..250f)
     }
+
+    @Test
+    fun normalizesLigaturesSoftHyphensAndDoesNotHijackRegularWords() {
+        val cleaned = AbbreviationProcessor.normalizeForTranslation("ﬁnancial bankov\u00AD\nních\u200B o\u00ADffice ﬄ")
+        assertEquals("financial bankovních office ffl", cleaned)
+
+        // Regular everyday words must NOT return direct single-word abbreviation shortcuts
+        assertEquals(null, AbbreviationProcessor.tryDirectAbbreviationLookup("Note", "en", TranslationLanguage.RUSSIAN))
+        assertEquals(null, AbbreviationProcessor.tryDirectAbbreviationLookup("mimo", "cs", TranslationLanguage.RUSSIAN))
+        assertEquals(null, AbbreviationProcessor.tryDirectAbbreviationLookup("bez", "cs", TranslationLanguage.ENGLISH))
+        assertEquals(null, AbbreviationProcessor.tryDirectAbbreviationLookup("let", "cs", TranslationLanguage.RUSSIAN))
+        assertEquals(null, AbbreviationProcessor.tryDirectAbbreviationLookup("byt", "cs", TranslationLanguage.ENGLISH))
+
+        // Post-processing must not rewrite normal words like "mimo" or "note"
+        val prose = AbbreviationProcessor.postProcessTranslation(
+            original = "Platba mimo banku bez poplatku.",
+            translated = "Платеж без комиссии mimo банковского счета.",
+            sourceCode = "cs",
+            targetLanguage = TranslationLanguage.RUSSIAN
+        )
+        assertTrue(prose.contains("без"))
+        assertFalse(prose.contains("искл."))
+
+        // Genuine abbreviations still translate accurately
+        assertEquals("напр.", AbbreviationProcessor.tryDirectAbbreviationLookup("např.", "cs", TranslationLanguage.RUSSIAN))
+        assertEquals("без", AbbreviationProcessor.tryDirectAbbreviationLookup("w/o", "en", TranslationLanguage.RUSSIAN))
+    }
 }

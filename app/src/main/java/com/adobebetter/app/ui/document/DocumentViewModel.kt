@@ -809,7 +809,8 @@ class DocumentViewModel(application: Application) : AndroidViewModel(application
                                     isItalic = block.isItalic,
                                     autoFitToBounds = true,
                                     horizontalAlign = block.horizontalAlign,
-                                    isTranslationOverlay = true
+                                    isTranslationOverlay = true,
+                                    fontFamily = block.fontFamily
                                 )
                             )
                         }

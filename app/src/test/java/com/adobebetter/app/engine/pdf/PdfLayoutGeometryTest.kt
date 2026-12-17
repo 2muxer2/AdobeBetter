@@ -1,6 +1,8 @@
 package com.adobebetter.app.engine.pdf
 
+import com.adobebetter.app.data.model.ExtractedTextBlock
 import com.adobebetter.app.data.model.NormalizedRect
+import com.adobebetter.app.data.model.PdfFontFamily
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -107,5 +109,105 @@ class PdfLayoutGeometryTest {
             fontScale = 1.2f
         )
         assertEquals(5.238f, sp, 0.05f)
+    }
+
+    @Test
+    fun classifyPdfFontFamilyDetectsSansSerifAndMonoProperly() {
+        assertEquals(
+            PdfFontFamily.SANS,
+            PdfLayoutGeometry.classifyPdfFontFamily("ABCDEF+Calibri-Bold", isSerifFlag = false, isFixedPitchFlag = false)
+        )
+        assertEquals(
+            PdfFontFamily.SERIF,
+            PdfLayoutGeometry.classifyPdfFontFamily("TimesNewRomanPSMT", isSerifFlag = false, isFixedPitchFlag = false)
+        )
+        assertEquals(
+            PdfFontFamily.SERIF,
+            PdfLayoutGeometry.classifyPdfFontFamily("Cambria", isSerifFlag = false, isFixedPitchFlag = false)
+        )
+        assertEquals(
+            PdfFontFamily.SERIF,
+            PdfLayoutGeometry.classifyPdfFontFamily("UnknownCustomFont", isSerifFlag = true, isFixedPitchFlag = false)
+        )
+        assertEquals(
+            PdfFontFamily.MONO,
+            PdfLayoutGeometry.classifyPdfFontFamily("CourierNewPSMT", isSerifFlag = false, isFixedPitchFlag = false)
+        )
+        assertEquals(
+            PdfFontFamily.MONO,
+            PdfLayoutGeometry.classifyPdfFontFamily("Consolas", isSerifFlag = false, isFixedPitchFlag = true)
+        )
+    }
+
+    @Test
+    fun shortColumnPrefixDetectsCodesAndBulletsWithoutProse() {
+        assertTrue(PdfLayoutGeometry.isShortColumnPrefix("0100"))
+        assertTrue(PdfLayoutGeometry.isShortColumnPrefix("1."))
+        assertTrue(PdfLayoutGeometry.isShortColumnPrefix("o"))
+        assertTrue(PdfLayoutGeometry.isShortColumnPrefix("a)"))
+        assertFalse(PdfLayoutGeometry.isShortColumnPrefix("podnikatelských"))
+        assertFalse(PdfLayoutGeometry.isShortColumnPrefix("poskytování"))
+    }
+
+    @Test
+    fun harmonizeExtractedFontSizesClustersBodyTextWithoutMergingHeadings() {
+        val blocks = listOf(
+            ExtractedTextBlock(
+                id = "s1",
+                pageIndex = 0,
+                text = "První dlouhá věta v dokumentu s normálním písmem.",
+                rect = NormalizedRect(0.1f, 0.1f, 0.9f, 0.13f),
+                estimatedFontSizePt = 10.7f
+            ),
+            ExtractedTextBlock(
+                id = "s2",
+                pageIndex = 0,
+                text = "Druhá dlouhá věta hned pod ní se stejným stylem.",
+                rect = NormalizedRect(0.1f, 0.14f, 0.9f, 0.17f),
+                estimatedFontSizePt = 11.1f
+            ),
+            ExtractedTextBlock(
+                id = "s3",
+                pageIndex = 0,
+                text = "Třetí věta.",
+                rect = NormalizedRect(0.1f, 0.18f, 0.5f, 0.20f),
+                estimatedFontSizePt = 10.9f
+            ),
+            ExtractedTextBlock(
+                id = "h1",
+                pageIndex = 0,
+                text = "Velký nadpis kapitoly",
+                rect = NormalizedRect(0.1f, 0.04f, 0.7f, 0.08f),
+                estimatedFontSizePt = 16.0f
+            )
+        )
+
+        val out = PdfLayoutGeometry.harmonizeExtractedFontSizes(blocks)
+        assertEquals(11.0f, out[0].estimatedFontSizePt, 0.01f)
+        assertEquals(11.0f, out[1].estimatedFontSizePt, 0.01f)
+        assertEquals(11.0f, out[2].estimatedFontSizePt, 0.01f)
+        assertEquals(16.0f, out[3].estimatedFontSizePt, 0.01f)
+    }
+
+    @Test
+    fun harmonizeFittedSizesUnifiesConsecutiveSiblingsWithinFloor() {
+        val metrics = listOf(
+            FittedBlockMetric("b1", "SANS|0|0|22", 11.0f, 11.0f, NormalizedRect(0.1f, 0.10f, 0.9f, 0.13f)),
+            FittedBlockMetric("b2", "SANS|0|0|22", 11.0f, 9.6f, NormalizedRect(0.1f, 0.15f, 0.9f, 0.18f)),
+            FittedBlockMetric("b3", "SANS|0|0|22", 11.0f, 11.0f, NormalizedRect(0.1f, 0.20f, 0.9f, 0.23f)),
+            // Extreme tight cell that shrunk to 6.0 (< 80% of 11.0 = 8.8) -> floor protects neighbors at 8.8 while tight cell keeps 6.0
+            FittedBlockMetric("b4", "SANS|0|0|22", 11.0f, 6.0f, NormalizedRect(0.1f, 0.25f, 0.4f, 0.27f))
+        )
+        val out = PdfLayoutGeometry.harmonizeFittedSizes(metrics)
+        assertEquals(8.8f, out["b1"] ?: 0f, 0.01f)
+        assertEquals(8.8f, out["b2"] ?: 0f, 0.01f)
+        assertEquals(8.8f, out["b3"] ?: 0f, 0.01f)
+        assertEquals(6.0f, out["b4"] ?: 0f, 0.01f)
+
+        // Normal consecutive siblings [11.0, 9.6, 11.0] harmonize cleanly to 9.6
+        val uniform3 = PdfLayoutGeometry.harmonizeFittedSizes(metrics.take(3))
+        assertEquals(9.6f, uniform3["b1"] ?: 0f, 0.01f)
+        assertEquals(9.6f, uniform3["b2"] ?: 0f, 0.01f)
+        assertEquals(9.6f, uniform3["b3"] ?: 0f, 0.01f)
     }
 }

@@ -7,6 +7,7 @@ import android.media.MediaScannerConnection
 import android.net.Uri
 import com.adobebetter.app.data.model.DocumentFileItem
 import com.adobebetter.app.data.model.NormalizedPoint
+import com.adobebetter.app.data.model.PdfFontFamily
 import com.adobebetter.app.data.model.PdfImageEditItem
 import com.adobebetter.app.data.model.PdfPageDescriptor
 import com.adobebetter.app.data.model.PdfStrokePath
@@ -32,11 +33,12 @@ import java.io.OutputStream
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 class PdfEditEngine(private val context: Context) {
 
-    private class FontBundle(
+    private class FontFaceSet(
         val regular: PDType0Font,
         val bold: PDType0Font,
         val italic: PDType0Font,
@@ -47,6 +49,24 @@ class PdfEditEngine(private val context: Context) {
             isBold -> bold
             isItalic -> italic
             else -> regular
+        }
+    }
+
+    private inner class FontBundle(
+        private val doc: PDDocument,
+        private val sans: FontFaceSet
+    ) {
+        val regular: PDType0Font get() = sans.regular
+        private var serifSet: FontFaceSet? = null
+        private var monoSet: FontFaceSet? = null
+
+        fun pick(family: PdfFontFamily, isBold: Boolean, isItalic: Boolean): PDType0Font {
+            val set = when (family) {
+                PdfFontFamily.SANS -> sans
+                PdfFontFamily.SERIF -> serifSet ?: loadFaceSet(doc, "LiberationSerif").also { serifSet = it }
+                PdfFontFamily.MONO -> monoSet ?: loadFaceSet(doc, "LiberationMono").also { monoSet = it }
+            }
+            return set.pick(isBold, isItalic)
         }
     }
 
@@ -341,10 +361,84 @@ class PdfEditEngine(private val context: Context) {
                 cs.restoreGraphicsState()
             }
 
-            // 3. Draw text edits (replacement cover + Unicode wrapped text)
+            // 3. Draw text edits (two-pass fit so consecutive sibling sentences harmonize font size)
+            data class PreparedPdfTextDraw(
+                val edit: PdfTextEditItem,
+                val coverUser: PdfUserRect,
+                val font: PDType0Font,
+                val boxW: Float,
+                val boxH: Float,
+                var fittedFontSize: Float,
+                var lines: List<String>,
+                val leadingFactor: Float
+            )
+
+            val preparedDraws = ArrayList<PreparedPdfTextDraw>(textEdits.size)
+            val metricsForHarmonization = ArrayList<FittedBlockMetric>(textEdits.size)
+
             for (textEdit in textEdits) {
                 val coverNorm = textEdit.originalRect ?: textEdit.rect
                 val coverUser = PdfCoordinateMapper.normalizedRectToPdfRect(coverNorm, pdfCrop, pageRot)
+                val font = fonts.pick(textEdit.fontFamily, textEdit.isBold, textEdit.isItalic)
+                val targetUser = PdfCoordinateMapper.normalizedRectToPdfRect(textEdit.rect, pdfCrop, pageRot)
+                val boxW = (if (pageRot == 90 || pageRot == 270) targetUser.height else targetUser.width).coerceAtLeast(14f)
+                val boxH = (if (pageRot == 90 || pageRot == 270) targetUser.width else targetUser.height).coerceAtLeast(10f)
+
+                val (fittedFontSize, lines, leadingFactor) = if (textEdit.text.isBlank()) {
+                    Triple(textEdit.fontSizePt.coerceIn(5.0f, 48f), emptyList(), 1.15f)
+                } else if (textEdit.autoFitToBounds) {
+                    fitTextToBox(
+                        text = textEdit.text,
+                        font = font,
+                        initialFontSizePt = textEdit.fontSizePt,
+                        maxWidthPt = max(10f, boxW - 1f),
+                        maxHeightPt = boxH
+                    )
+                } else {
+                    val fs = textEdit.fontSizePt.coerceIn(6f, 72f)
+                    val wrapped = wrapTextToWidth(textEdit.text, font, fs, max(24f, boxW))
+                    Triple(fs, wrapped, 1.22f)
+                }
+
+                if (textEdit.autoFitToBounds && textEdit.text.isNotBlank()) {
+                    val sig = "${textEdit.fontFamily}|${if (textEdit.isBold) 1 else 0}|${if (textEdit.isItalic) 1 else 0}|${(textEdit.fontSizePt * 2f).roundToInt()}"
+                    metricsForHarmonization.add(
+                        FittedBlockMetric(
+                            id = textEdit.id,
+                            groupSignature = sig,
+                            originalSize = textEdit.fontSizePt.coerceIn(5.0f, 48f),
+                            fittedSize = fittedFontSize,
+                            rect = textEdit.rect
+                        )
+                    )
+                }
+
+                preparedDraws.add(
+                    PreparedPdfTextDraw(
+                        edit = textEdit,
+                        coverUser = coverUser,
+                        font = font,
+                        boxW = boxW,
+                        boxH = boxH,
+                        fittedFontSize = fittedFontSize,
+                        lines = lines,
+                        leadingFactor = leadingFactor
+                    )
+                )
+            }
+
+            val harmonizedPtMap = PdfLayoutGeometry.harmonizeFittedSizes(metricsForHarmonization)
+            for (draw in preparedDraws) {
+                val textEdit = draw.edit
+                if (textEdit.autoFitToBounds && textEdit.text.isNotBlank()) {
+                    val harmonizedPt = harmonizedPtMap[textEdit.id]
+                    if (harmonizedPt != null && harmonizedPt < draw.fittedFontSize - 0.05f) {
+                        draw.fittedFontSize = harmonizedPt
+                        draw.lines = wrapTextToWidth(textEdit.text, draw.font, harmonizedPt, max(10f, draw.boxW - 1f))
+                    }
+                }
+
+                val coverUser = draw.coverUser
                 val bgArgb = textEdit.bgColorArgb
                 if (bgArgb != null) {
                     cs.saveGraphicsState()
@@ -367,25 +461,12 @@ class PdfEditEngine(private val context: Context) {
                 }
 
                 if (textEdit.text.isNotBlank()) {
-                    val font = fonts.pick(textEdit.isBold, textEdit.isItalic)
-                    val targetUser = PdfCoordinateMapper.normalizedRectToPdfRect(textEdit.rect, pdfCrop, pageRot)
-                    val boxW = (if (pageRot == 90 || pageRot == 270) targetUser.height else targetUser.width).coerceAtLeast(14f)
-                    val boxH = (if (pageRot == 90 || pageRot == 270) targetUser.width else targetUser.height).coerceAtLeast(10f)
-
-                    val (fittedFontSize, lines, leadingFactor) = if (textEdit.autoFitToBounds) {
-                        fitTextToBox(
-                            text = textEdit.text,
-                            font = font,
-                            initialFontSizePt = textEdit.fontSizePt,
-                            maxWidthPt = max(10f, boxW - 1f),
-                            maxHeightPt = boxH
-                        )
-                    } else {
-                        val fs = textEdit.fontSizePt.coerceIn(6f, 72f)
-                        val wrapped = wrapTextToWidth(textEdit.text, font, fs, max(24f, boxW))
-                        Triple(fs, wrapped, 1.22f)
-                    }
-                    val leading = fittedFontSize * leadingFactor
+                    val font = draw.font
+                    val boxW = draw.boxW
+                    val boxH = draw.boxH
+                    val fittedFontSize = draw.fittedFontSize
+                    val lines = draw.lines
+                    val leading = fittedFontSize * draw.leadingFactor
 
                     // Anchor at displayed top-left of the text edit box
                     val topLeftPdf = PdfCoordinateMapper.normalizedPointToPdf(
@@ -490,11 +571,15 @@ class PdfEditEngine(private val context: Context) {
     }
 
     private fun loadFontBundle(doc: PDDocument): FontBundle {
-        val regular = loadAssetFont(doc, "fonts/LiberationSans-Regular.ttf")
-        val bold = loadAssetFont(doc, "fonts/LiberationSans-Bold.ttf")
-        val italic = loadAssetFont(doc, "fonts/LiberationSans-Italic.ttf")
-        val boldItalic = loadAssetFont(doc, "fonts/LiberationSans-BoldItalic.ttf")
-        return FontBundle(regular, bold, italic, boldItalic)
+        return FontBundle(doc, loadFaceSet(doc, "LiberationSans"))
+    }
+
+    private fun loadFaceSet(doc: PDDocument, familyPrefix: String): FontFaceSet {
+        val regular = loadAssetFont(doc, "fonts/${familyPrefix}-Regular.ttf")
+        val bold = loadAssetFont(doc, "fonts/${familyPrefix}-Bold.ttf")
+        val italic = loadAssetFont(doc, "fonts/${familyPrefix}-Italic.ttf")
+        val boldItalic = loadAssetFont(doc, "fonts/${familyPrefix}-BoldItalic.ttf")
+        return FontFaceSet(regular, bold, italic, boldItalic)
     }
 
     private fun loadAssetFont(doc: PDDocument, assetPath: String): PDType0Font {

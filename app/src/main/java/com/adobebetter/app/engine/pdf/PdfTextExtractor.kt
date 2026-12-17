@@ -7,6 +7,7 @@ import android.net.Uri
 import com.adobebetter.app.data.model.DocumentFileItem
 import com.adobebetter.app.data.model.ExtractedTextBlock
 import com.adobebetter.app.data.model.NormalizedRect
+import com.adobebetter.app.data.model.PdfFontFamily
 import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingColor
 import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingColorN
 import com.tom_roush.pdfbox.contentstream.operator.color.SetNonStrokingColorSpace
@@ -33,7 +34,8 @@ data class PdfSearchMatch(
 private data class CapturedGlyph(
     val pos: TextPosition,
     val colorArgb: Int?,
-    val hadPrecedingSpace: Boolean
+    val hadPrecedingSpace: Boolean,
+    val streamIndex: Int
 )
 
 class PdfTextExtractor(private val context: Context) {
@@ -102,6 +104,7 @@ class PdfTextExtractor(private val context: Context) {
         val glyphs = mutableListOf<CapturedGlyph>()
         var pendingSpace = false
         var pendingSpaceY = 0f
+        var streamIdx = 0
 
         val collector = object : PDFTextStripper() {
             init {
@@ -133,7 +136,7 @@ class PdfTextExtractor(private val context: Context) {
                     val hadSpace = (pendingSpace && abs(text.yDirAdj - pendingSpaceY) <= refH * 0.7f) ||
                         raw.first().isWhitespace()
                     pendingSpace = false
-                    glyphs.add(CapturedGlyph(text, argb, hadSpace))
+                    glyphs.add(CapturedGlyph(text, argb, hadSpace, streamIdx++))
                 }
                 super.processTextPosition(text)
             }
@@ -188,6 +191,23 @@ class PdfTextExtractor(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
+    private fun medianFloat(values: List<Float>): Float {
+        if (values.isEmpty()) return 0f
+        val sorted = values.sorted()
+        return sorted[sorted.size / 2]
+    }
+
+    private fun glyphRefFontPt(pos: TextPosition): Float {
+        val rawPt = pos.fontSizeInPt
+        val hDir = pos.heightDir
+        return when {
+            rawPt > 1f && (hDir <= 1f || (rawPt <= hDir * 2.8f && rawPt >= hDir * 0.55f)) ->
+                rawPt.coerceIn(5.5f, 64f)
+            hDir > 1f -> (hDir * 1.30f).coerceIn(5.5f, 64f)
+            else -> 10f
+        }
+    }
+
     private fun groupPositionsLayoutAware(
         glyphs: List<CapturedGlyph>,
         pageIndex: Int,
@@ -197,6 +217,59 @@ class PdfTextExtractor(private val context: Context) {
     ): List<ExtractedTextBlock> {
         if (glyphs.isEmpty()) return emptyList()
 
+        // Step A: Cluster glyphs into visual horizontal lines BEFORE splitting into segments
+        data class VisualLine(
+            val glyphs: MutableList<CapturedGlyph>,
+            var baselineSum: Float,
+            var refHSum: Float
+        ) {
+            val avgBaseline: Float get() = baselineSum / glyphs.size
+            val avgRefH: Float get() = refHSum / glyphs.size
+        }
+
+        val sortedGlyphs = glyphs
+            .filter { it.pos.unicode.replace('\u00A0', ' ').trim().isNotEmpty() }
+            .sortedWith(
+                compareBy<CapturedGlyph> { it.pos.yDirAdj }
+                    .thenBy { it.pos.xDirAdj }
+                    .thenBy { it.streamIndex }
+            )
+        if (sortedGlyphs.isEmpty()) return emptyList()
+
+        val visualLines = mutableListOf<VisualLine>()
+        for (g in sortedGlyphs) {
+            val pos = g.pos
+            val refPt = glyphRefFontPt(pos)
+            val refH = max(pos.heightDir * 1.15f, refPt).coerceIn(5.5f, 64f)
+            var matchedLine: VisualLine? = null
+            for (i in (visualLines.size - 1) downTo max(0, visualLines.size - 4)) {
+                val vl = visualLines[i]
+                val tol = max(vl.avgRefH, refH) * 0.48f
+                if (abs(pos.yDirAdj - vl.avgBaseline) <= tol) {
+                    matchedLine = vl
+                    break
+                }
+            }
+            if (matchedLine != null) {
+                matchedLine.glyphs.add(g)
+                matchedLine.baselineSum += pos.yDirAdj
+                matchedLine.refHSum += refH
+            } else {
+                visualLines.add(
+                    VisualLine(
+                        glyphs = mutableListOf(g),
+                        baselineSum = pos.yDirAdj,
+                        refHSum = refH
+                    )
+                )
+            }
+        }
+
+        visualLines.sortBy { it.avgBaseline }
+        for (vl in visualLines) {
+            vl.glyphs.sortWith(compareBy<CapturedGlyph> { it.pos.xDirAdj }.thenBy { it.streamIndex })
+        }
+
         data class RawSegment(
             val text: StringBuilder,
             var left: Float,
@@ -204,117 +277,215 @@ class PdfTextExtractor(private val context: Context) {
             var right: Float,
             var bottom: Float,
             var baselineSum: Float,
-            var fontSizeSum: Float,
             var count: Int,
-            var boldVotes: Int,
-            var italicVotes: Int,
+            var lastStreamIndex: Int,
+            val letterRawPts: MutableList<Float>,
+            val letterHeights: MutableList<Float>,
+            val allRawPts: MutableList<Float>,
+            val allHeights: MutableList<Float>,
+            var letterCount: Int,
+            var boldLetterVotes: Int,
+            var italicLetterVotes: Int,
+            var boldTotalVotes: Int,
+            var italicTotalVotes: Int,
+            var sansVotes: Int,
+            var serifVotes: Int,
+            var monoVotes: Int,
             var symbolMonoVotes: Int,
             val colorCounts: MutableMap<Int, Int>
         ) {
             val avgBaseline: Float get() = baselineSum / count
-            val avgFontSize: Float get() = fontSizeSum / count
             val centerX: Float get() = (left + right) / 2f
+
+            fun estFontSize(): Float {
+                val pts = if (letterRawPts.isNotEmpty()) letterRawPts else allRawPts
+                val hs = if (letterHeights.isNotEmpty()) letterHeights else allHeights
+                val medPt = medianFloat(pts)
+                val medH = medianFloat(hs)
+                return when {
+                    medPt <= 1f -> (medH * 1.30f).coerceIn(5.5f, 64f)
+                    medH > 1f && (medPt > medH * 2.8f || medPt < medH * 0.55f) -> (medH * 1.30f).coerceIn(5.5f, 64f)
+                    else -> medPt.coerceIn(5.5f, 64f)
+                }
+            }
+
+            fun resolvedFontFamily(): PdfFontFamily = when {
+                monoVotes >= sansVotes && monoVotes >= serifVotes && monoVotes > 0 -> PdfFontFamily.MONO
+                serifVotes > sansVotes -> PdfFontFamily.SERIF
+                else -> PdfFontFamily.SANS
+            }
+
+            fun resolvedIsBold(): Boolean {
+                return if (letterCount > 4) {
+                    boldLetterVotes * 10 >= letterCount * 6
+                } else if (letterCount > 0) {
+                    boldLetterVotes * 2 >= letterCount
+                } else {
+                    boldTotalVotes * 2 >= count
+                }
+            }
+
+            fun resolvedIsPureBold(): Boolean {
+                return letterCount > 0 && boldLetterVotes * 10 >= letterCount * 8
+            }
+
+            fun resolvedIsItalic(): Boolean {
+                return if (letterCount > 4) {
+                    italicLetterVotes * 10 >= letterCount * 6
+                } else if (letterCount > 0) {
+                    italicLetterVotes * 2 >= letterCount
+                } else {
+                    italicTotalVotes * 2 >= count
+                }
+            }
         }
 
         val segments = mutableListOf<RawSegment>()
-        var currentSeg: RawSegment? = null
 
-        for (glyph in glyphs) {
-            val pos = glyph.pos
-            val cleanUnicode = pos.unicode.replace('\u00A0', ' ').trim()
-            if (cleanUnicode.isEmpty()) continue
-
-            val px = pos.xDirAdj
-            val rawPt = pos.fontSizeInPt
-            val hDir = pos.heightDir
-            val fontSize = when {
-                rawPt > 1f && hDir > 1f && (rawPt > hDir * 2.4f || rawPt < hDir * 0.70f) ->
-                    (hDir * 1.30f).coerceIn(5.5f, 64f)
-                rawPt > 1f -> rawPt.coerceIn(5.5f, 64f)
-                hDir > 1f -> (hDir * 1.30f).coerceIn(5.5f, 64f)
-                else -> 10f
-            }
-
-            val ascent = max(hDir * 1.12f, fontSize * 0.90f)
-            val descent = max(hDir * 0.30f, fontSize * 0.28f)
-            val pyTop = pos.yDirAdj - ascent
-            val pyBottom = pos.yDirAdj + descent
-            val pRight = pos.xDirAdj + pos.widthDirAdj
-            val font = pos.font
-            val fontName = font?.name?.lowercase().orEmpty()
-            val descriptor = runCatching { font?.fontDescriptor }.getOrNull()
-            val isBold = fontName.contains("bold") ||
-                fontName.contains("black") ||
-                fontName.contains("heavy") ||
-                descriptor?.isForceBold == true ||
-                (descriptor != null && descriptor.fontWeight >= 600f)
-            val isItalic = fontName.contains("italic") ||
-                fontName.contains("oblique") ||
-                descriptor?.isItalic == true
-            val isSymbolOrMono = fontName.contains("symbol") ||
-                fontName.contains("wingding") ||
-                fontName.contains("webding") ||
-                fontName.contains("dingbat") ||
-                fontName.contains("courier")
-
-            val spaceW = pos.widthOfSpace.takeIf { it > 0.5f && it < fontSize * 1.5f } ?: (fontSize * 0.28f)
-
-            val seg = currentSeg
-            val startNewSeg = if (seg == null) {
-                true
-            } else {
-                val avgFont = seg.avgFontSize
-                val baselineDiff = abs(pos.yDirAdj - seg.avgBaseline)
-                val horizGap = px - seg.right
-                val colSplitThreshold = max(avgFont * 1.15f, max(spaceW * 3.0f, 9.5f))
-                val jumpLeft = px < seg.left - avgFont * 1.5f
-                val fontDiff = abs(fontSize - avgFont) > max(2.5f, avgFont * 0.30f)
-                baselineDiff > max(avgFont, fontSize) * 0.60f ||
-                    horizGap > colSplitThreshold ||
-                    jumpLeft ||
-                    fontDiff
-            }
-
-            if (startNewSeg || seg == null) {
-                val colorMap = HashMap<Int, Int>(2)
-                glyph.colorArgb?.let { colorMap[it] = 1 }
-                val created = RawSegment(
-                    text = StringBuilder(cleanUnicode),
-                    left = px,
-                    top = pyTop,
-                    right = pRight,
-                    bottom = pyBottom,
-                    baselineSum = pos.yDirAdj,
-                    fontSizeSum = fontSize,
-                    count = 1,
-                    boldVotes = if (isBold) 1 else 0,
-                    italicVotes = if (isItalic) 1 else 0,
-                    symbolMonoVotes = if (isSymbolOrMono) 1 else 0,
-                    colorCounts = colorMap
-                )
-                segments.add(created)
-                currentSeg = created
-            } else {
-                val gap = px - seg.right
-                val spaceThreshold = (spaceW * 0.42f).coerceIn(fontSize * 0.10f, fontSize * 0.20f)
-                if ((glyph.hadPrecedingSpace || gap > spaceThreshold) &&
-                    seg.text.isNotEmpty() &&
-                    !seg.text.endsWith(' ')
-                ) {
-                    seg.text.append(' ')
+        // Step B: Walk each visual line left-to-right using lineMedianWordGap so justified prose is never split
+        for (vl in visualLines) {
+            val lineAvgRefH = vl.avgRefH
+            val wordGaps = ArrayList<Float>(vl.glyphs.size)
+            for (k in 0 until vl.glyphs.size - 1) {
+                val cur = vl.glyphs[k].pos
+                val nxt = vl.glyphs[k + 1].pos
+                val gap = nxt.xDirAdj - (cur.xDirAdj + cur.widthDirAdj)
+                val sw = cur.widthOfSpace.takeIf { it > 0.5f && it < lineAvgRefH * 1.5f } ?: (lineAvgRefH * 0.28f)
+                if (gap > sw * 0.35f && gap < lineAvgRefH * 2.2f) {
+                    wordGaps.add(gap)
                 }
-                seg.text.append(cleanUnicode)
-                seg.left = min(seg.left, px)
-                seg.top = min(seg.top, pyTop)
-                seg.right = max(seg.right, pRight)
-                seg.bottom = max(seg.bottom, pyBottom)
-                seg.baselineSum += pos.yDirAdj
-                seg.fontSizeSum += fontSize
-                seg.count += 1
-                if (isBold) seg.boldVotes += 1
-                if (isItalic) seg.italicVotes += 1
-                if (isSymbolOrMono) seg.symbolMonoVotes += 1
-                glyph.colorArgb?.let { c -> seg.colorCounts[c] = (seg.colorCounts[c] ?: 0) + 1 }
+            }
+            val lineMedianWordGap = if (wordGaps.size >= 3) medianFloat(wordGaps) else 0f
+
+            var currentSeg: RawSegment? = null
+            for (glyph in vl.glyphs) {
+                val pos = glyph.pos
+                val cleanUnicode = pos.unicode.replace('\u00A0', ' ').trim()
+                if (cleanUnicode.isEmpty()) continue
+
+                val px = pos.xDirAdj
+                val rawPt = pos.fontSizeInPt
+                val hDir = pos.heightDir
+                val refPt = glyphRefFontPt(pos)
+                val hasLetter = cleanUnicode.any { it.isLetter() }
+
+                val ascent = max(hDir * 1.12f, refPt * 0.90f)
+                val descent = max(hDir * 0.30f, refPt * 0.28f)
+                val pyTop = pos.yDirAdj - ascent
+                val pyBottom = pos.yDirAdj + descent
+                val pRight = pos.xDirAdj + pos.widthDirAdj
+
+                val font = pos.font
+                val fontName = font?.name?.lowercase().orEmpty()
+                val descriptor = runCatching { font?.fontDescriptor }.getOrNull()
+                val isBold = fontName.contains("bold") ||
+                    fontName.contains("black") ||
+                    fontName.contains("heavy") ||
+                    descriptor?.isForceBold == true ||
+                    (descriptor != null && descriptor.fontWeight >= 600f)
+                val isItalic = fontName.contains("italic") ||
+                    fontName.contains("oblique") ||
+                    descriptor?.isItalic == true
+                val isSymbolOrMono = fontName.contains("symbol") ||
+                    fontName.contains("wingding") ||
+                    fontName.contains("webding") ||
+                    fontName.contains("dingbat") ||
+                    fontName.contains("courier")
+                val glyphFam = PdfLayoutGeometry.classifyPdfFontFamily(
+                    fontNameLower = fontName,
+                    isSerifFlag = descriptor?.isSerif == true,
+                    isFixedPitchFlag = descriptor?.isFixedPitch == true
+                )
+
+                val spaceW = pos.widthOfSpace.takeIf { it > 0.5f && it < refPt * 1.5f } ?: (refPt * 0.28f)
+
+                val seg = currentSeg
+                val startNewSeg = if (seg == null) {
+                    true
+                } else {
+                    val avgFont = seg.estFontSize()
+                    val horizGap = px - seg.right
+                    val segPrefix = PdfLayoutGeometry.isShortColumnPrefix(seg.text.toString())
+
+                    val wideGutter = horizGap > max(avgFont * 2.4f, max(24f, lineMedianWordGap * 2.8f))
+                    val prefixTab = segPrefix && horizGap > max(avgFont * 1.15f, max(spaceW * 3.0f, 9.5f))
+                    val tableGutter = horizGap > max(avgFont * 1.85f, 18f) &&
+                        (lineMedianWordGap <= 0f || horizGap > lineMedianWordGap * 2.3f)
+                    val majorSizeShift = abs(refPt - avgFont) > max(3.0f, avgFont * 0.35f) &&
+                        horizGap > spaceW * 1.5f &&
+                        hasLetter
+
+                    wideGutter || prefixTab || tableGutter || majorSizeShift
+                }
+
+                if (startNewSeg || seg == null) {
+                    val colorMap = HashMap<Int, Int>(2)
+                    glyph.colorArgb?.let { colorMap[it] = 1 }
+                    val created = RawSegment(
+                        text = StringBuilder(cleanUnicode),
+                        left = px,
+                        top = pyTop,
+                        right = pRight,
+                        bottom = pyBottom,
+                        baselineSum = pos.yDirAdj,
+                        count = 1,
+                        lastStreamIndex = glyph.streamIndex,
+                        letterRawPts = if (hasLetter) mutableListOf(rawPt) else mutableListOf(),
+                        letterHeights = if (hasLetter) mutableListOf(hDir) else mutableListOf(),
+                        allRawPts = mutableListOf(rawPt),
+                        allHeights = mutableListOf(hDir),
+                        letterCount = if (hasLetter) 1 else 0,
+                        boldLetterVotes = if (hasLetter && isBold) 1 else 0,
+                        italicLetterVotes = if (hasLetter && isItalic) 1 else 0,
+                        boldTotalVotes = if (isBold) 1 else 0,
+                        italicTotalVotes = if (isItalic) 1 else 0,
+                        sansVotes = if (glyphFam == PdfFontFamily.SANS) (if (hasLetter) 2 else 1) else 0,
+                        serifVotes = if (glyphFam == PdfFontFamily.SERIF) (if (hasLetter) 2 else 1) else 0,
+                        monoVotes = if (glyphFam == PdfFontFamily.MONO) (if (hasLetter) 2 else 1) else 0,
+                        symbolMonoVotes = if (isSymbolOrMono) 1 else 0,
+                        colorCounts = colorMap
+                    )
+                    segments.add(created)
+                    currentSeg = created
+                } else {
+                    val gap = px - seg.right
+                    val wasStreamAdjacent = glyph.streamIndex == seg.lastStreamIndex + 1 ||
+                        glyph.streamIndex == seg.lastStreamIndex + 2
+                    val spaceThreshold = (spaceW * 0.42f).coerceIn(refPt * 0.10f, refPt * 0.20f)
+                    if (((wasStreamAdjacent && glyph.hadPrecedingSpace) || gap > spaceThreshold) &&
+                        seg.text.isNotEmpty() &&
+                        !seg.text.endsWith(' ')
+                    ) {
+                        seg.text.append(' ')
+                    }
+                    seg.text.append(cleanUnicode)
+                    seg.left = min(seg.left, px)
+                    seg.top = min(seg.top, pyTop)
+                    seg.right = max(seg.right, pRight)
+                    seg.bottom = max(seg.bottom, pyBottom)
+                    seg.baselineSum += pos.yDirAdj
+                    seg.count += 1
+                    seg.lastStreamIndex = glyph.streamIndex
+                    seg.allRawPts.add(rawPt)
+                    seg.allHeights.add(hDir)
+                    if (hasLetter) {
+                        seg.letterCount += 1
+                        seg.letterRawPts.add(rawPt)
+                        seg.letterHeights.add(hDir)
+                        if (isBold) seg.boldLetterVotes += 1
+                        if (isItalic) seg.italicLetterVotes += 1
+                    }
+                    if (isBold) seg.boldTotalVotes += 1
+                    if (isItalic) seg.italicTotalVotes += 1
+                    val voteW = if (hasLetter) 2 else 1
+                    when (glyphFam) {
+                        PdfFontFamily.SANS -> seg.sansVotes += voteW
+                        PdfFontFamily.SERIF -> seg.serifVotes += voteW
+                        PdfFontFamily.MONO -> seg.monoVotes += voteW
+                    }
+                    if (isSymbolOrMono) seg.symbolMonoVotes += 1
+                    glyph.colorArgb?.let { c -> seg.colorCounts[c] = (seg.colorCounts[c] ?: 0) + 1 }
+                }
             }
         }
 
@@ -329,16 +500,43 @@ class PdfTextExtractor(private val context: Context) {
             var top: Float,
             var right: Float,
             var bottom: Float,
+            var lastBaseline: Float,
             var fontSizeSum: Float,
             var totalCount: Int,
-            var boldVotes: Int,
-            var italicVotes: Int,
-            val isBoldBlock: Boolean,
+            var letterCount: Int,
+            var boldLetterVotes: Int,
+            var italicLetterVotes: Int,
+            var boldTotalVotes: Int,
+            var italicTotalVotes: Int,
+            var sansVotes: Int,
+            var serifVotes: Int,
+            var monoVotes: Int,
+            val fontFamily: PdfFontFamily,
+            val isPureBold: Boolean,
             val isMarkerOnly: Boolean,
             val hasSameRowSibling: Boolean,
+            val hasNonMarkerRowSibling: Boolean,
             val colorCounts: MutableMap<Int, Int>
         ) {
             val avgFont: Float get() = fontSizeSum / totalCount
+
+            fun resolvedFontFamily(): PdfFontFamily = when {
+                monoVotes >= sansVotes && monoVotes >= serifVotes && monoVotes > 0 -> PdfFontFamily.MONO
+                serifVotes > sansVotes -> PdfFontFamily.SERIF
+                else -> PdfFontFamily.SANS
+            }
+
+            fun resolvedIsBold(): Boolean = when {
+                letterCount > 4 -> boldLetterVotes * 10 >= letterCount * 6
+                letterCount > 0 -> boldLetterVotes * 2 >= letterCount
+                else -> boldTotalVotes * 2 >= totalCount
+            }
+
+            fun resolvedIsItalic(): Boolean = when {
+                letterCount > 4 -> italicLetterVotes * 10 >= letterCount * 6
+                letterCount > 0 -> italicLetterVotes * 2 >= letterCount
+                else -> italicTotalVotes * 2 >= totalCount
+            }
         }
 
         val bulletStartRegex = Regex("""^\s*(?:[•▪◦●○]|[-–—*]\s|\d{1,3}[.)]\s|[a-zA-Z][.)]\s)""")
@@ -347,28 +545,28 @@ class PdfTextExtractor(private val context: Context) {
             .sortedWith(compareBy<RawSegment> { it.top }.thenBy { it.left })
 
         val nSeg = orderedSegments.size
-        val hasSameRowSibling = BooleanArray(nSeg)
-        val hasRightSiblingOnRow = BooleanArray(nSeg)
+        val segFonts = FloatArray(nSeg) { i -> orderedSegments[i].estFontSize() }
         val isBulletMarker = BooleanArray(nSeg)
+        val hasSameRowSibling = BooleanArray(nSeg)
+        val hasNonMarkerRowSibling = BooleanArray(nSeg)
+        val hasLeftBulletMarker = BooleanArray(nSeg)
 
+        // Pass 1: Detect standalone bullet markers by checking right-side neighbors
         for (i in 0 until nSeg) {
             val si = orderedSegments[i]
             val segText = si.text.toString().trim()
-            var anySameRow = false
             var rightSibling = false
             for (j in 0 until nSeg) {
                 if (i == j) continue
                 val sj = orderedSegments[j]
-                val rowTol = max(si.avgFontSize, sj.avgFontSize) * 0.55f
+                val rowTol = max(segFonts[i], segFonts[j]) * 0.55f
                 if (abs(sj.avgBaseline - si.avgBaseline) <= rowTol) {
-                    anySameRow = true
-                    if (sj.left > si.right - 2f && (sj.left - si.right) <= si.avgFontSize * 7f) {
+                    if (sj.left > si.right - 2f && (sj.left - si.right) <= segFonts[i] * 7f) {
                         rightSibling = true
+                        break
                     }
                 }
             }
-            hasSameRowSibling[i] = anySameRow
-            hasRightSiblingOnRow[i] = rightSibling
             isBulletMarker[i] = PdfLayoutGeometry.isStandaloneBulletMarker(
                 text = segText,
                 isSymbolOrMonoFont = si.symbolMonoVotes * 2 >= si.count,
@@ -376,41 +574,83 @@ class PdfTextExtractor(private val context: Context) {
             )
         }
 
+        // Pass 2: Distinguish multi-column table rows from single bullet items preceded by a marker
+        for (i in 0 until nSeg) {
+            val si = orderedSegments[i]
+            var anySameRow = false
+            var nonMarkerSibling = false
+            var leftMarker = false
+            for (j in 0 until nSeg) {
+                if (i == j) continue
+                val sj = orderedSegments[j]
+                val rowTol = max(segFonts[i], segFonts[j]) * 0.55f
+                if (abs(sj.avgBaseline - si.avgBaseline) <= rowTol) {
+                    anySameRow = true
+                    if (!isBulletMarker[j]) {
+                        nonMarkerSibling = true
+                    } else if (sj.left < si.left && (si.left - sj.right) <= segFonts[i] * 7f) {
+                        leftMarker = true
+                    }
+                }
+            }
+            hasSameRowSibling[i] = anySameRow
+            hasNonMarkerRowSibling[i] = nonMarkerSibling
+            hasLeftBulletMarker[i] = leftMarker
+        }
+
         val activeBlocks = mutableListOf<ActiveBlock>()
 
         for ((segIdx, seg) in orderedSegments.withIndex()) {
             val segText = seg.text.toString().trim()
             if (segText.isEmpty()) continue
-            val segFont = seg.avgFontSize
-            val segBold = seg.boldVotes * 2 >= seg.count
+            val segFont = segFonts[segIdx]
+            val segFam = seg.resolvedFontFamily()
+            val segPureBold = seg.resolvedIsPureBold()
             val segStartsBullet = bulletStartRegex.containsMatchIn(segText)
             val segIsMarker = isBulletMarker[segIdx]
-            val segHasRowSibling = hasSameRowSibling[segIdx]
+            val segHasNonMarkerRowSibling = hasNonMarkerRowSibling[segIdx]
+            val segHasLeftMarker = hasLeftBulletMarker[segIdx]
             val segNorm = PdfCoordinateMapper.displayRectToNormalized(seg.left, seg.top, seg.right, seg.bottom, dispW, dispH)
 
             var mergedInto: ActiveBlock? = null
-            if (!segStartsBullet && !segIsMarker && !segHasRowSibling) {
+            if (!segStartsBullet && !segIsMarker && !segHasNonMarkerRowSibling && !segHasLeftMarker) {
                 for (i in activeBlocks.indices.reversed()) {
                     val blk = activeBlocks[i]
-                    if (blk.hasSameRowSibling || blk.isMarkerOnly) continue
+                    if (blk.hasNonMarkerRowSibling || blk.isMarkerOnly) continue
                     val avgFont = blk.avgFont
                     val verticalGap = seg.top - blk.bottom
-                    if (verticalGap > avgFont * 0.90f) break
+                    if (verticalGap > avgFont * 1.05f) break
 
                     if (verticalGap < -avgFont * 0.35f) continue
-                    if (abs(segFont - avgFont) > 2.2f) continue
-                    if (segBold != blk.isBoldBlock) continue
-                    if (bulletStartRegex.containsMatchIn(blk.linesText.last())) continue
+                    if ((seg.avgBaseline - blk.lastBaseline) > avgFont * 1.95f) continue
+                    if (abs(segFont - avgFont) > 1.8f) continue
+                    if (segFam != blk.fontFamily) continue
 
+                    val prevLine = blk.linesText.last().trim()
+                    if (blk.isPureBold != segPureBold) {
+                        if (segPureBold) continue
+                        val prevWidth = blk.right - blk.left
+                        val endsLikeHeading = prevLine.endsWith(':') ||
+                            prevLine.endsWith('.') ||
+                            prevLine.endsWith('!') ||
+                            prevLine.endsWith('?') ||
+                            prevWidth < dispW * 0.55f
+                        if (endsLikeHeading) continue
+                    }
+
+                    val refLeft = if (blk.linesText.size >= 2) blk.lineLefts.last() else blk.left
                     val blkCenterX = (blk.left + blk.right) / 2f
-                    val sameLeftCol = abs(seg.left - blk.left) <= max(avgFont * 2.2f, 18f)
+                    val sameLeftCol = abs(seg.left - refLeft) <= max(avgFont * 2.2f, 18f)
+                    val firstLineIndented = blk.linesText.size == 1 &&
+                        seg.left < blk.left &&
+                        (blk.left - seg.left) <= avgFont * 4.5f &&
+                        blk.right >= seg.right - avgFont * 4.5f
                     val sameCenterCol = abs(seg.centerX - blkCenterX) <= max(avgFont * 2.2f, 18f) &&
                         (seg.right - seg.left) > avgFont * 2f &&
                         (blk.right - blk.left) > avgFont * 2f
-                    if (!sameLeftCol && !sameCenterCol) continue
+                    if (!sameLeftCol && !firstLineIndented && !sameCenterCol) continue
 
                     // Prevent merging two separate columns if previous line is already short and has distinct key/value structure
-                    val prevLine = blk.linesText.last().trim()
                     if (prevLine.length < 28 && segText.contains(':') && !prevLine.contains(':')) continue
 
                     val uLeft = min(blk.left, seg.left)
@@ -432,10 +672,17 @@ class PdfTextExtractor(private val context: Context) {
                     blk.top = uTop
                     blk.right = uRight
                     blk.bottom = uBottom
-                    blk.fontSizeSum += seg.fontSizeSum
+                    blk.lastBaseline = seg.avgBaseline
+                    blk.fontSizeSum += segFont * seg.count
                     blk.totalCount += seg.count
-                    blk.boldVotes += seg.boldVotes
-                    blk.italicVotes += seg.italicVotes
+                    blk.letterCount += seg.letterCount
+                    blk.boldLetterVotes += seg.boldLetterVotes
+                    blk.italicLetterVotes += seg.italicLetterVotes
+                    blk.boldTotalVotes += seg.boldTotalVotes
+                    blk.italicTotalVotes += seg.italicTotalVotes
+                    blk.sansVotes += seg.sansVotes
+                    blk.serifVotes += seg.serifVotes
+                    blk.monoVotes += seg.monoVotes
                     for ((c, cnt) in seg.colorCounts) {
                         blk.colorCounts[c] = (blk.colorCounts[c] ?: 0) + cnt
                     }
@@ -454,13 +701,22 @@ class PdfTextExtractor(private val context: Context) {
                         top = seg.top,
                         right = seg.right,
                         bottom = seg.bottom,
-                        fontSizeSum = seg.fontSizeSum,
+                        lastBaseline = seg.avgBaseline,
+                        fontSizeSum = segFont * seg.count,
                         totalCount = seg.count,
-                        boldVotes = seg.boldVotes,
-                        italicVotes = seg.italicVotes,
-                        isBoldBlock = segBold,
+                        letterCount = seg.letterCount,
+                        boldLetterVotes = seg.boldLetterVotes,
+                        italicLetterVotes = seg.italicLetterVotes,
+                        boldTotalVotes = seg.boldTotalVotes,
+                        italicTotalVotes = seg.italicTotalVotes,
+                        sansVotes = seg.sansVotes,
+                        serifVotes = seg.serifVotes,
+                        monoVotes = seg.monoVotes,
+                        fontFamily = segFam,
+                        isPureBold = segPureBold,
                         isMarkerOnly = segIsMarker,
-                        hasSameRowSibling = segHasRowSibling,
+                        hasSameRowSibling = hasSameRowSibling[segIdx],
+                        hasNonMarkerRowSibling = segHasNonMarkerRowSibling,
                         colorCounts = HashMap(seg.colorCounts)
                     )
                 )
@@ -512,15 +768,16 @@ class PdfTextExtractor(private val context: Context) {
                     text = blk.linesText.joinToString("\n"),
                     rect = rect,
                     estimatedFontSizePt = avgFont.coerceIn(5.5f, 48f),
-                    isBold = blk.boldVotes * 2 >= blk.totalCount,
-                    isItalic = blk.italicVotes * 2 >= blk.totalCount,
+                    isBold = blk.resolvedIsBold(),
+                    isItalic = blk.resolvedIsItalic(),
                     horizontalAlign = if (isCentered) 1 else 0,
                     textColorArgb = blk.colorCounts.maxByOrNull { it.value }?.key,
-                    isMarkerOnly = blk.isMarkerOnly
+                    isMarkerOnly = blk.isMarkerOnly,
+                    fontFamily = blk.resolvedFontFamily()
                 )
             )
         }
-        return finalBlocks
+        return PdfLayoutGeometry.harmonizeExtractedFontSizes(finalBlocks)
     }
 
     private fun rectsOverlap(a: NormalizedRect, b: NormalizedRect): Boolean {

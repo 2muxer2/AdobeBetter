@@ -9,14 +9,17 @@ import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.TranslatorOptions
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
@@ -26,13 +29,16 @@ import kotlin.coroutines.resumeWithException
 class DocumentTranslationEngine(@Suppress("UNUSED_PARAMETER") private val context: Context) {
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(28, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
+    private val browserUserAgent =
+        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
     suspend fun detectLanguage(sampleText: String): DetectedLanguageInfo = withContext(Dispatchers.Default) {
-        val sample = sampleText.trim().take(2500)
+        val sample = AbbreviationProcessor.normalizeForTranslation(sampleText).trim().take(2500)
         if (sample.isEmpty()) {
             return@withContext DetectedLanguageInfo("und", null, 0f)
         }
@@ -83,14 +89,14 @@ class DocumentTranslationEngine(@Suppress("UNUSED_PARAMETER") private val contex
             return@withContext emptyList<String>() to (src to TranslationEngineUsed.ONLINE_NEURAL)
         }
 
-        val normalizedSrc = sourceLangCode
+        val initialSrc = sourceLangCode
             ?.takeIf { it.isNotBlank() && it != "auto" && it != "und" }
             ?.lowercase(Locale.ROOT)
             ?.substringBefore('-')
 
         // If source is already confirmed equal to target language, return originals directly
-        if (normalizedSrc != null && normalizedSrc == targetLang.code) {
-            return@withContext segments to (normalizedSrc to TranslationEngineUsed.ONLINE_NEURAL)
+        if (initialSrc != null && initialSrc == targetLang.code) {
+            return@withContext segments to (initialSrc to TranslationEngineUsed.ONLINE_NEURAL)
         }
 
         val uniqueInputs = LinkedHashSet<String>()
@@ -104,7 +110,7 @@ class DocumentTranslationEngine(@Suppress("UNUSED_PARAMETER") private val contex
         val pendingForTranslator = mutableListOf<String>()
 
         for (seg in uniqueInputs) {
-            val direct = AbbreviationProcessor.tryDirectAbbreviationLookup(seg, normalizedSrc, targetLang)
+            val direct = AbbreviationProcessor.tryDirectAbbreviationLookup(seg, initialSrc, targetLang)
             if (direct != null) {
                 resolvedMap[seg] = direct
             } else {
@@ -112,50 +118,90 @@ class DocumentTranslationEngine(@Suppress("UNUSED_PARAMETER") private val contex
             }
         }
 
-        var detectedSrcOut = normalizedSrc ?: "auto"
+        // Lock detected document language once upfront so short headings/cells aren't misdetected independently
+        var lockedSrc: String? = initialSrc
+        if (lockedSrc == null && pendingForTranslator.isNotEmpty()) {
+            val docSample = buildString {
+                for (seg in pendingForTranslator) {
+                    if (length > 0) append(' ')
+                    append(seg)
+                    if (length >= 2500) break
+                }
+            }.take(2500)
+            val detected = detectLanguage(docSample)
+            if (detected.knownLanguage != null || (detected.code != "und" && detected.confidence >= 0.45f)) {
+                lockedSrc = detected.code
+            }
+        }
+
+        if (lockedSrc != null && lockedSrc == targetLang.code) {
+            return@withContext segments to (lockedSrc to TranslationEngineUsed.ONLINE_NEURAL)
+        }
+
+        var detectedSrcOut = lockedSrc ?: "auto"
         var engineUsed = TranslationEngineUsed.ONLINE_NEURAL
 
         if (pendingForTranslator.isNotEmpty()) {
             onProgress(0, pendingForTranslator.size)
 
-            val onlineSucceeded = runCatching {
-                val (onlineMap, detectedSrc) = translateViaOnlineBatches(
-                    segments = pendingForTranslator,
-                    sourceCode = normalizedSrc,
-                    targetLang = targetLang,
-                    onProgress = onProgress
-                )
-                if (detectedSrc.isNotBlank() && detectedSrc != "auto" && detectedSrc != "und") {
-                    detectedSrcOut = detectedSrc
-                }
-                for ((k, v) in onlineMap) {
-                    resolvedMap[k] = AbbreviationProcessor.postProcessTranslation(
-                        original = k,
-                        translated = v,
-                        sourceCode = detectedSrcOut.takeIf { it != "auto" },
-                        targetLanguage = targetLang
-                    )
-                }
-                engineUsed = TranslationEngineUsed.ONLINE_NEURAL
-            }.isSuccess
+            val onlineTranslatedMap = HashMap<String, String>(pendingForTranslator.size)
+            val onlineSrc = translateViaOnlineBatches(
+                segments = pendingForTranslator,
+                sourceCode = lockedSrc,
+                targetLang = targetLang,
+                outMap = onlineTranslatedMap,
+                onProgress = onProgress
+            )
+            if (onlineSrc.isNotBlank() && onlineSrc != "auto" && onlineSrc != "und") {
+                detectedSrcOut = onlineSrc
+            }
 
-            if (!onlineSucceeded) {
-                val offlineResult = translateViaMlKitFallback(
-                    segments = pendingForTranslator,
-                    sourceHint = normalizedSrc,
-                    targetLang = targetLang,
-                    onProgress = onProgress
+            for ((k, v) in onlineTranslatedMap) {
+                resolvedMap[k] = AbbreviationProcessor.postProcessTranslation(
+                    original = k,
+                    translated = v,
+                    sourceCode = detectedSrcOut.takeIf { it != "auto" },
+                    targetLanguage = targetLang
                 )
-                detectedSrcOut = offlineResult.second
-                for ((k, v) in offlineResult.first) {
-                    resolvedMap[k] = AbbreviationProcessor.postProcessTranslation(
-                        original = k,
-                        translated = v,
-                        sourceCode = detectedSrcOut,
-                        targetLanguage = targetLang
+            }
+
+            val remainingForMlKit = pendingForTranslator.filterNot { onlineTranslatedMap.containsKey(it) }
+            if (remainingForMlKit.isNotEmpty()) {
+                val baseDone = onlineTranslatedMap.size
+                val offlineResult = runCatching {
+                    translateViaMlKitFallback(
+                        segments = remainingForMlKit,
+                        sourceHint = detectedSrcOut.takeIf { it != "auto" } ?: lockedSrc,
+                        targetLang = targetLang,
+                        onProgress = { done, _ ->
+                            onProgress(baseDone + done, pendingForTranslator.size)
+                        }
                     )
+                }.getOrNull()
+
+                if (offlineResult != null) {
+                    if (detectedSrcOut == "auto" && offlineResult.second.isNotBlank()) {
+                        detectedSrcOut = offlineResult.second
+                    }
+                    for ((k, v) in offlineResult.first) {
+                        resolvedMap[k] = AbbreviationProcessor.postProcessTranslation(
+                            original = k,
+                            translated = v,
+                            sourceCode = detectedSrcOut.takeIf { it != "auto" },
+                            targetLanguage = targetLang
+                        )
+                    }
+                } else if (onlineTranslatedMap.isEmpty()) {
+                    error("Translation service unavailable")
                 }
-                engineUsed = TranslationEngineUsed.ON_DEVICE_MLKIT
+
+                engineUsed = if (onlineTranslatedMap.size * 2 >= pendingForTranslator.size) {
+                    TranslationEngineUsed.ONLINE_NEURAL
+                } else {
+                    TranslationEngineUsed.ON_DEVICE_MLKIT
+                }
+            } else {
+                engineUsed = TranslationEngineUsed.ONLINE_NEURAL
             }
         }
 
@@ -167,133 +213,217 @@ class DocumentTranslationEngine(@Suppress("UNUSED_PARAMETER") private val contex
         segments: List<String>,
         sourceCode: String?,
         targetLang: TranslationLanguage,
+        outMap: MutableMap<String, String>,
         onProgress: (Int, Int) -> Unit
-    ): Pair<Map<String, String>, String> {
-        val resultMap = HashMap<String, String>(segments.size)
+    ): String {
         var detectedSrc = sourceCode ?: "auto"
         var processed = 0
         val total = segments.size
 
-        // Pack into batches of up to 8 segments and ~1800 characters
+        // Pack full context batches of up to 12 segments and ~2600 characters in document order
         val batches = mutableListOf<List<String>>()
         var current = mutableListOf<String>()
         var currentChars = 0
         for (seg in segments) {
-            if (current.isNotEmpty() && (current.size >= 8 || currentChars + seg.length > 1800)) {
+            if (current.isNotEmpty() && (current.size >= 12 || currentChars + seg.length > 2600)) {
                 batches.add(current)
                 current = mutableListOf()
                 currentChars = 0
             }
             current.add(seg)
-            currentChars += seg.length + 24
+            currentChars += seg.length + 16
         }
         if (current.isNotEmpty()) {
             batches.add(current)
         }
 
-        for (batch in batches) {
+        for ((batchIdx, batch) in batches.withIndex()) {
             coroutineContext.ensureActive()
-            if (batch.size == 1) {
-                val single = batch.first()
-                val (trans, src) = requestOnlineSingle(single, sourceCode, targetLang.code)
-                if (detectedSrc == "auto" && src.isNotBlank()) detectedSrc = src
-                resultMap[single] = trans
-                processed++
-                onProgress(processed, total)
+            if (batchIdx > 0) delay(100)
+            val batchSrc = translateOnlineBatchRecursive(
+                batch = batch,
+                sourceCode = sourceCode,
+                targetCode = targetLang.code,
+                outMap = outMap,
+                onItemDone = { count ->
+                    processed += count
+                    onProgress(processed.coerceAtMost(total), total)
+                }
+            )
+            if (detectedSrc == "auto" && batchSrc != null && batchSrc.isNotBlank() && batchSrc != "auto") {
+                detectedSrc = batchSrc
+            }
+        }
+        return detectedSrc
+    }
+
+    private suspend fun translateOnlineBatchRecursive(
+        batch: List<String>,
+        sourceCode: String?,
+        targetCode: String,
+        outMap: MutableMap<String, String>,
+        onItemDone: (Int) -> Unit
+    ): String? {
+        coroutineContext.ensureActive()
+        if (batch.isEmpty()) return sourceCode
+
+        if (batch.size == 1) {
+            val single = batch.first()
+            val attempt = runCatching { requestOnlineWithRetry(single, sourceCode, targetCode) }.getOrNull()
+            return if (attempt != null) {
+                outMap[single] = attempt.first
+                onItemDone(1)
+                attempt.second
             } else {
-                val packed = buildString {
-                    batch.forEachIndexed { idx, s ->
-                        if (idx > 0) append("\n")
-                        append("⟦S${idx}⟧\n")
-                        append(s)
-                    }
-                }
-                val batchAttempt = runCatching {
-                    requestOnlineSingle(packed, sourceCode, targetLang.code)
-                }.getOrNull()
+                onItemDone(1)
+                null
+            }
+        }
 
-                val unpacked = if (batchAttempt != null) {
-                    if (detectedSrc == "auto" && batchAttempt.second.isNotBlank()) {
-                        detectedSrc = batchAttempt.second
-                    }
-                    unpackMarkedBatch(batchAttempt.first, batch.size)
-                } else {
-                    null
-                }
+        val markerBase = pickSafeMarkerBase(batch)
+        val packed = packMarkedBatch(batch, markerBase)
+        val batchAttempt = runCatching {
+            requestOnlineWithRetry(packed, sourceCode, targetCode)
+        }.getOrNull()
 
-                if (unpacked != null && unpacked.size == batch.size) {
-                    for (i in batch.indices) {
-                        resultMap[batch[i]] = unpacked[i]
-                    }
-                    processed += batch.size
-                    onProgress(processed, total)
-                } else {
-                    // Marker mismatch or chunk failure — translate segments individually to guarantee integrity
-                    for (seg in batch) {
-                        coroutineContext.ensureActive()
-                        val (trans, src) = requestOnlineSingle(seg, sourceCode, targetLang.code)
-                        if (detectedSrc == "auto" && src.isNotBlank()) detectedSrc = src
-                        resultMap[seg] = trans
-                        processed++
-                        onProgress(processed, total)
-                    }
+        val unpacked = batchAttempt?.let { unpackMarkedBatch(it.first, batch.size, markerBase) }
+        if (unpacked != null && unpacked.size == batch.size) {
+            for (i in batch.indices) {
+                outMap[batch[i]] = unpacked[i]
+            }
+            onItemDone(batch.size)
+            return batchAttempt.second
+        }
+
+        // Split mismatched batch in half instead of losing whole-sentence/paragraph context at once
+        val mid = batch.size / 2
+        val leftSrc = translateOnlineBatchRecursive(batch.subList(0, mid), sourceCode, targetCode, outMap, onItemDone)
+        delay(80)
+        val rightSrc = translateOnlineBatchRecursive(batch.subList(mid, batch.size), sourceCode, targetCode, outMap, onItemDone)
+        return leftSrc?.takeIf { it.isNotBlank() && it != "auto" } ?: rightSrc
+    }
+
+    internal companion object {
+        internal fun pickSafeMarkerBase(batch: List<String>): Int {
+            val combined = batch.joinToString("\n")
+            var base = 9100
+            while (true) {
+                val collides = (0 until batch.size).any { idx ->
+                    combined.contains("${base + idx}")
+                }
+                if (!collides) return base
+                base += 100
+            }
+        }
+
+        internal fun packMarkedBatch(batch: List<String>, base: Int): String {
+            return buildString {
+                batch.forEachIndexed { idx, s ->
+                    if (idx > 0) append("\n\n")
+                    append("[${base + idx}]\n")
+                    append(s)
                 }
             }
         }
-        return resultMap to detectedSrc
+
+        internal fun unpackMarkedBatch(responseText: String, expectedCount: Int, base: Int = 9100): List<String>? {
+            val markerPositions = ArrayList<IntRange>(expectedCount)
+            var searchFrom = 0
+            for (idx in 0 until expectedCount) {
+                val idNum = base + idx
+                val lineMarkerRegex = Regex("""(?:^|\n)\s*[\[\(【⟦«]\s*$idNum\s*[\]\)】⟧»]\s*(?:\n|$)""")
+                val inlineMarkerRegex = Regex("""[\[\(【⟦«]\s*$idNum\s*[\]\)】⟧»]""")
+                val match = lineMarkerRegex.find(responseText, searchFrom)
+                    ?: inlineMarkerRegex.find(responseText, searchFrom)
+                    ?: return null
+                markerPositions.add(match.range)
+                searchFrom = match.range.last + 1
+            }
+            val items = ArrayList<String>(expectedCount)
+            for (idx in 0 until expectedCount) {
+                val start = markerPositions[idx].last + 1
+                val end = if (idx + 1 < expectedCount) markerPositions[idx + 1].first else responseText.length
+                if (start > end) return null
+                val cleaned = responseText.substring(start, end)
+                    .trim()
+                    .removePrefix("]")
+                    .removePrefix("】")
+                    .removePrefix(")")
+                    .trim()
+                items.add(cleaned)
+            }
+            return items
+        }
     }
 
-    private fun unpackMarkedBatch(responseText: String, expectedCount: Int): List<String>? {
-        val markerPositions = ArrayList<IntRange>(expectedCount)
-        var searchFrom = 0
-        for (idx in 0 until expectedCount) {
-            val regex = Regex("""⟦\s*S\s*$idx\s*⟧""")
-            val match = regex.find(responseText, searchFrom) ?: return null
-            markerPositions.add(match.range)
-            searchFrom = match.range.last + 1
-        }
-        val items = ArrayList<String>(expectedCount)
-        for (idx in 0 until expectedCount) {
-            val start = markerPositions[idx].last + 1
-            val end = if (idx + 1 < expectedCount) markerPositions[idx + 1].first else responseText.length
-            if (start > end) return null
-            items.add(responseText.substring(start, end).trim())
-        }
-        return items
-    }
-
-    private fun requestOnlineSingle(
+    private suspend fun requestOnlineWithRetry(
         text: String,
         sourceCode: String?,
         targetCode: String
     ): Pair<String, String> {
         val sl = sourceCode ?: "auto"
-        val primaryErr: Throwable
-        try {
-            return executeGoogleGtx(text, sl, targetCode)
-        } catch (t: Throwable) {
-            primaryErr = t
+        val backoffsMs = longArrayOf(350L, 1000L)
+        var lastErr: Throwable? = null
+
+        for (attempt in 0..2) {
+            coroutineContext.ensureActive()
+            val orderedEndpoints: List<() -> Pair<String, String>> = when (attempt % 3) {
+                0 -> listOf(
+                    { executeGoogleGtx(text, sl, targetCode) },
+                    { executeGoogleTranslateWeb(text, sl, targetCode) },
+                    { executeGoogleClients5(text, sl, targetCode) }
+                )
+                1 -> listOf(
+                    { executeGoogleTranslateWeb(text, sl, targetCode) },
+                    { executeGoogleClients5(text, sl, targetCode) },
+                    { executeGoogleGtx(text, sl, targetCode) }
+                )
+                else -> listOf(
+                    { executeGoogleClients5(text, sl, targetCode) },
+                    { executeGoogleGtx(text, sl, targetCode) },
+                    { executeGoogleTranslateWeb(text, sl, targetCode) }
+                )
+            }
+
+            for (call in orderedEndpoints) {
+                try {
+                    return call()
+                } catch (t: Throwable) {
+                    lastErr = t
+                }
+            }
+            if (attempt < backoffsMs.size) {
+                delay(backoffsMs[attempt])
+            }
         }
-        return try {
-            executeGoogleClients5(text, sl, targetCode)
-        } catch (_: Throwable) {
-            throw primaryErr
-        }
+        throw lastErr ?: IOException("All online translation attempts failed")
     }
 
     private fun executeGoogleGtx(text: String, sl: String, tl: String): Pair<String, String> {
+        return executeGoogleSingleEndpoint("https://translate.googleapis.com/translate_a/single", text, sl, tl)
+    }
+
+    private fun executeGoogleTranslateWeb(text: String, sl: String, tl: String): Pair<String, String> {
+        return executeGoogleSingleEndpoint("https://translate.google.com/translate_a/single", text, sl, tl)
+    }
+
+    private fun executeGoogleSingleEndpoint(baseUrl: String, text: String, sl: String, tl: String): Pair<String, String> {
+        val url = baseUrl.toHttpUrl().newBuilder()
+            .addQueryParameter("client", "gtx")
+            .addQueryParameter("sl", sl)
+            .addQueryParameter("tl", tl)
+            .addQueryParameter("dt", "t")
+            .addQueryParameter("dj", "1")
+            .build()
+
         val body = FormBody.Builder()
-            .add("client", "gtx")
-            .add("sl", sl)
-            .add("tl", tl)
-            .add("dt", "t")
-            .add("dj", "1")
             .add("q", text)
             .build()
 
         val request = Request.Builder()
-            .url("https://translate.googleapis.com/translate_a/single")
-            .header("User-Agent", "AdobeBetter/1.3 (Android)")
+            .url(url)
+            .header("User-Agent", browserUserAgent)
+            .header("Accept", "application/json,text/plain,*/*")
             .post(body)
             .build()
 
@@ -315,16 +445,20 @@ class DocumentTranslationEngine(@Suppress("UNUSED_PARAMETER") private val contex
     }
 
     private fun executeGoogleClients5(text: String, sl: String, tl: String): Pair<String, String> {
+        val url = "https://clients5.google.com/translate_a/t".toHttpUrl().newBuilder()
+            .addQueryParameter("client", "dict-chrome-ex")
+            .addQueryParameter("sl", sl)
+            .addQueryParameter("tl", tl)
+            .build()
+
         val body = FormBody.Builder()
-            .add("client", "dict-chrome-ex")
-            .add("sl", sl)
-            .add("tl", tl)
             .add("q", text)
             .build()
 
         val request = Request.Builder()
-            .url("https://clients5.google.com/translate_a/t")
-            .header("User-Agent", "AdobeBetter/1.3 (Android)")
+            .url(url)
+            .header("User-Agent", browserUserAgent)
+            .header("Accept", "application/json,text/plain,*/*")
             .post(body)
             .build()
 

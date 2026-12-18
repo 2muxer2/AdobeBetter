@@ -211,4 +211,39 @@ class AbbreviationProcessorTest {
         assertEquals("напр.", AbbreviationProcessor.tryDirectAbbreviationLookup("např.", "cs", TranslationLanguage.RUSSIAN))
         assertEquals("без", AbbreviationProcessor.tryDirectAbbreviationLookup("w/o", "en", TranslationLanguage.RUSSIAN))
     }
+
+    @Test
+    fun preservesFigureCodesGuardsIsolatedLettersAndLocalizesUnspacedUnits() {
+        // Photo/figure codes and isolated single letters must stay untouched
+        assertFalse(AbbreviationProcessor.isTranslatableText("f51"))
+        assertFalse(AbbreviationProcessor.isTranslatableText("F51"))
+        assertFalse(AbbreviationProcessor.isTranslatableText("f53"))
+        assertFalse(AbbreviationProcessor.isTranslatableText("A1"))
+        assertFalse(AbbreviationProcessor.isTranslatableText("Y"))
+        assertFalse(AbbreviationProcessor.isTranslatableText("f"))
+        assertFalse(AbbreviationProcessor.isTranslatableText("h"))
+        assertFalse(AbbreviationProcessor.isTranslatableText("i"))
+
+        // Genuine 1-letter abbreviations and full words remain translatable
+        assertTrue(AbbreviationProcessor.isTranslatableText("p."))
+        assertTrue(AbbreviationProcessor.isTranslatableText("№"))
+        assertTrue(AbbreviationProcessor.isTranslatableText("г."))
+        assertTrue(AbbreviationProcessor.isTranslatableText("p. 5"))
+        assertTrue(AbbreviationProcessor.isTranslatableText("8mm"))
+
+        // Both spaced and unspaced metric units localize without breaking "2024 yr."
+        assertEquals(
+            "8мм",
+            AbbreviationProcessor.tryDirectAbbreviationLookup("8mm", "en", TranslationLanguage.RUSSIAN)
+        )
+        assertEquals(
+            "Использовать плоские глаза 8мм (рис. 49).",
+            AbbreviationProcessor.postProcessTranslation(
+                original = "Use flat 8mm eyes (fig. 49).",
+                translated = "Использовать плоские глаза 8mm (fig. 49).",
+                sourceCode = "en",
+                targetLanguage = TranslationLanguage.RUSSIAN
+            )
+        )
+    }
 }

@@ -1120,12 +1120,16 @@ private fun PdfSinglePageSurface(
             val displayedW = dims.widthPt.takeIf { totalRotation != 90 && totalRotation != 270 }
                 ?: dims.heightPt
             val ptScale = pageW / displayedW.coerceAtLeast(100).toFloat()
+            val maxFontPt = max(48.0f, displayedW * 0.14f)
+            val displayPageScale = (displayedW.coerceAtLeast(100) / 595f).coerceIn(0.15f, 30f)
 
             val harmonizedFontPxMap = remember(
                 textEdits,
                 pageW,
                 pageH,
                 ptScale,
+                maxFontPt,
+                displayPageScale,
                 density.density,
                 density.fontScale,
                 fontBundle
@@ -1134,7 +1138,7 @@ private fun PdfSinglePageSurface(
                 val metrics = ArrayList<FittedBlockMetric>(textEdits.size)
 
                 for (edit in textEdits) {
-                    val baseFontPx = edit.fontSizePt.coerceIn(5.0f, 48.0f) * ptScale
+                    val baseFontPx = edit.fontSizePt.coerceIn(4.5f, maxFontPt) * ptScale
                     if (!edit.autoFitToBounds || edit.text.isBlank()) {
                         individualPx[edit.id] = baseFontPx
                         continue
@@ -1142,8 +1146,8 @@ private fun PdfSinglePageSurface(
                     val chosenFontFamily = fontBundle.pick(edit.fontFamily, edit.isBold, edit.isItalic)
                     val availW = (edit.rect.width * pageW).coerceAtLeast(8f).roundToInt().coerceAtLeast(8)
                     val availH = (edit.rect.height * pageH).coerceAtLeast(6f).roundToInt().coerceAtLeast(6)
-                    val minPx = (baseFontPx * 0.40f).coerceAtLeast(3.5f * ptScale)
-                    val stepPx = (0.35f * ptScale).coerceAtLeast(0.4f)
+                    val minPx = (baseFontPx * 0.40f).coerceAtLeast(3.5f * displayPageScale * ptScale)
+                    val stepPx = (0.35f * displayPageScale * ptScale).coerceAtLeast(0.4f)
                     var candidatePx = baseFontPx
                     while (candidatePx > minPx) {
                         val measured = textMeasurer.measure(
@@ -1213,7 +1217,7 @@ private fun PdfSinglePageSurface(
                 val th = with(density) { boxPxH.toDp() }
 
                 val chosenFontFamily = fontBundle.pick(edit.fontFamily, edit.isBold, edit.isItalic)
-                val fittedFontPx = harmonizedFontPxMap[edit.id] ?: (edit.fontSizePt.coerceIn(5.0f, 48.0f) * ptScale)
+                val fittedFontPx = harmonizedFontPxMap[edit.id] ?: (edit.fontSizePt.coerceIn(4.5f, maxFontPt) * ptScale)
 
                 val align = when (edit.horizontalAlign) {
                     1 -> TextAlign.Center

@@ -72,6 +72,7 @@ object AbbreviationProcessor {
     private val urlOnlyRegex = Regex("""^(?:https?://|www\.)\S+$""", RegexOption.IGNORE_CASE)
     private val emailOnlyRegex = Regex("""^[^\s@]+@[^\s@]+\.[^\s@]+$""")
     private val serialCodeRegex = Regex("""^[A-Z0-9._/\-:#]{2,}$""")
+    private val figureOrItemCodeRegex = Regex("""^[A-Za-z]{1,3}[-_.]?\d{1,5}[A-Za-z]?$""")
 
     private val czechDiacritics = setOf(
         'ě', 'š', 'č', 'ř', 'ž', 'ý', 'á', 'í', 'é', 'ú', 'ů', 'ď', 'ť', 'ň',
@@ -148,7 +149,7 @@ object AbbreviationProcessor {
     )
 
     private val numberUnitPairRegex = Regex(
-        """(\b\d+(?:[.,]\d+)?\s+)(kg|mg|cm|mm|km|ml|кг|мг|см|мм|км|мл|гр|g(?!\.)|г(?!\.))(?=[\s.,;:)!?\]]|$)""",
+        """(?<![\p{L}\d])(\d+(?:[.,]\d+)?\s*)(kg|mg|cm|mm|km|ml|кг|мг|см|мм|км|мл)(?=[\s.,;:)!?\]]|$)|(?<![\p{L}\d])(\d+(?:[.,]\d+)?\s+)(гр|g(?!\.)|г(?!\.))(?=[\s.,;:)!?\]]|$)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -197,6 +198,22 @@ object AbbreviationProcessor {
         if (!trimmed.contains(' ') &&
             serialCodeRegex.matches(trimmed) &&
             trimmed.any { it.isDigit() } &&
+            tryDirectAbbreviationLookup(trimmed, null, TranslationLanguage.ENGLISH) == null
+        ) {
+            return false
+        }
+        if (!trimmed.contains(' ') &&
+            figureOrItemCodeRegex.matches(trimmed) &&
+            tryDirectAbbreviationLookup(trimmed, null, TranslationLanguage.ENGLISH) == null
+        ) {
+            return false
+        }
+        val stripped = trimmed.trim(
+            '(', ')', '[', ']', '{', '}', '.', ',', ':', ';', '"', '\'', '«', '»', '„', '“', '”', '-', '–', '—'
+        )
+        if (trimmed != "№" &&
+            stripped.count { it.isLetter() } <= 1 &&
+            stripped.length <= 2 &&
             tryDirectAbbreviationLookup(trimmed, null, TranslationLanguage.ENGLISH) == null
         ) {
             return false
@@ -294,20 +311,22 @@ object AbbreviationProcessor {
         val trailWs = trimMatch.groupValues[3]
         if (inner.isEmpty()) return null
 
-        // Check "<number> <unit>" exact form first
-        val numUnit = Regex("""^(\d+(?:[.,]\d+)?\s+)([A-Za-zА-Яа-яЁё.]+)$""").matchEntire(inner)
+        // Check "<number> <unit>" exact form first (space optional for multi-letter units like 8mm)
+        val numUnit = Regex("""^(\d+(?:[.,]\d+)?\s*)([A-Za-zА-Яа-яЁё.]+)$""").matchEntire(inner)
         if (numUnit != null) {
             val numPrefix = numUnit.groupValues[1]
             val unitRaw = numUnit.groupValues[2].lowercase(Locale.ROOT)
-            val unitEntry = entries.firstOrNull { entry ->
-                entry.requireUnitContext && candidateLanguages(sourceCode).any { lang ->
-                    entry.formsFor(lang).any { it.equals(unitRaw, ignoreCase = true) }
+            if (unitRaw.length > 1 || numPrefix.any { it.isWhitespace() }) {
+                val unitEntry = entries.firstOrNull { entry ->
+                    entry.requireUnitContext && candidateLanguages(sourceCode).any { lang ->
+                        entry.formsFor(lang).any { it.equals(unitRaw, ignoreCase = true) }
+                    }
                 }
-            }
-            if (unitEntry != null) {
-                val targetForm = unitEntry.canonicalFor(targetLanguage)
-                val cased = applyCasePattern(numUnit.groupValues[2], targetForm, targetLanguage, unitEntry.fixedUppercaseTarget)
-                return "$leadWs$numPrefix$cased$trailWs"
+                if (unitEntry != null) {
+                    val targetForm = unitEntry.canonicalFor(targetLanguage)
+                    val cased = applyCasePattern(numUnit.groupValues[2], targetForm, targetLanguage, unitEntry.fixedUppercaseTarget)
+                    return "$leadWs$numPrefix$cased$trailWs"
+                }
             }
         }
 
@@ -371,10 +390,10 @@ object AbbreviationProcessor {
 
         var out = translated
 
-        // 1. Localize any untranslated numeric units ("5 kg" -> "5 кг", "10 см" -> "10 cm")
+        // 1. Localize any untranslated numeric units ("5 kg" -> "5 кг", "8mm" -> "8мм", "10 см" -> "10 cm")
         out = numberUnitPairRegex.replace(out) { match ->
-            val numberPart = match.groupValues[1]
-            val unitToken = match.groupValues[2]
+            val numberPart = match.groupValues[1].ifEmpty { match.groupValues[3] }
+            val unitToken = match.groupValues[2].ifEmpty { match.groupValues[4] }
             val unitLower = unitToken.lowercase(Locale.ROOT)
             val entry = entries.firstOrNull { e ->
                 e.requireUnitContext && TranslationLanguage.entries.any { lang ->

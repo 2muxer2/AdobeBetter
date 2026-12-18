@@ -19,7 +19,8 @@ data class FittedBlockMetric(
 object PdfLayoutGeometry {
 
     private val pureSymbolMarkerRegex = Regex("""^[•▪◦●○■□◆◇►▸‣⁃–—\-*·§]+$""")
-    private val singleCharBulletGlyphs = setOf('o', 'O', 'l', 'n', 'q', 'u', 'v', 'p', 'x', 'Ø')
+    private val symbolFontBulletGlyphs = setOf('o', 'O', 'l', 'n', 'q', 'u', 'v', 'p', 'x', 'Ø')
+    private val bodyFontBulletGlyphs = setOf('o', 'O', 'Ø')
     private val shortColumnPrefixRegex = Regex("""^(?:\d{1,6}[.)]?|[a-zA-Z][.)]|[•▪◦●○■□◆◇►▸‣⁃–—\-*·§oOl])$""")
 
     private val monoKeywords = listOf(
@@ -62,13 +63,19 @@ object PdfLayoutGeometry {
     fun isStandaloneBulletMarker(
         text: String,
         isSymbolOrMonoFont: Boolean,
-        hasRightSiblingOnSameRow: Boolean
+        hasRightSiblingOnSameRow: Boolean,
+        hasLeftSiblingOnSameRow: Boolean = false,
+        hasBulletTabGapToRight: Boolean = true
     ): Boolean {
         val t = text.trim()
         if (t.isEmpty()) return false
         if (pureSymbolMarkerRegex.matches(t)) return true
-        if (t.length == 1 && t[0] in singleCharBulletGlyphs && (isSymbolOrMonoFont || hasRightSiblingOnSameRow)) {
-            return true
+        if (t.length == 1) {
+            if (hasLeftSiblingOnSameRow || !hasRightSiblingOnSameRow || !hasBulletTabGapToRight) {
+                return false
+            }
+            val allowed = if (isSymbolOrMonoFont) symbolFontBulletGlyphs else bodyFontBulletGlyphs
+            return t[0] in allowed
         }
         return false
     }
@@ -88,9 +95,19 @@ object PdfLayoutGeometry {
         return abs(centerX - pageWidth / 2f) < pageWidth * 0.025f && blockLeft > pageWidth * 0.18f
     }
 
-    fun harmonizeExtractedFontSizes(blocks: List<ExtractedTextBlock>): List<ExtractedTextBlock> {
+    fun harmonizeExtractedFontSizes(
+        blocks: List<ExtractedTextBlock>,
+        pageScale: Float = 1f
+    ): List<ExtractedTextBlock> {
+        val safeScale = pageScale.coerceIn(0.15f, 30f)
         val nonMarkerIndices = blocks.indices.filter { !blocks[it].isMarkerOnly }
         if (nonMarkerIndices.size < 2) return blocks
+
+        val prevTol = 0.75f * safeScale
+        val anchorTol = 1.0f * safeScale
+        val minClamp = 4.5f * safeScale
+        val maxClamp = 72.0f * safeScale
+        val snapStep = 0.5f * safeScale.coerceAtLeast(1f)
 
         val sorted = nonMarkerIndices.sortedBy { blocks[it].estimatedFontSizePt }
         val clusters = mutableListOf<MutableList<Int>>()
@@ -102,7 +119,7 @@ object PdfLayoutGeometry {
             } else {
                 val anchorSz = blocks[lastCluster.first()].estimatedFontSizePt
                 val prevSz = blocks[lastCluster.last()].estimatedFontSizePt
-                if (sz - prevSz <= 0.75f && sz - anchorSz <= 1.0f) {
+                if (sz - prevSz <= prevTol && sz - anchorSz <= anchorTol) {
                     lastCluster.add(idx)
                 } else {
                     clusters.add(mutableListOf(idx))
@@ -129,7 +146,7 @@ object PdfLayoutGeometry {
                     break
                 }
             }
-            val snapped = ((med * 2f).roundToInt() / 2f).coerceIn(5.0f, 48.0f)
+            val snapped = ((med / snapStep).roundToInt() * snapStep).coerceIn(minClamp, maxClamp)
             for (idx in cluster) {
                 adjusted[idx] = adjusted[idx].copy(estimatedFontSizePt = snapped)
             }
@@ -316,7 +333,8 @@ object PdfLayoutGeometry {
         fontScale: Float
     ): Float {
         val ptScale = pageWidthPx / displayedPageWidthPt.coerceAtLeast(100f)
-        val pxSize = fontSizePt.coerceIn(5.0f, 48.0f) * ptScale
+        val maxFontPt = max(48.0f, displayedPageWidthPt * 0.14f)
+        val pxSize = fontSizePt.coerceIn(4.5f, maxFontPt) * ptScale
         return pxSize / (screenDensity.coerceAtLeast(0.5f) * fontScale.coerceAtLeast(0.5f))
     }
 }

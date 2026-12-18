@@ -96,6 +96,18 @@ class PdfLayoutGeometryTest {
         assertTrue(PdfLayoutGeometry.isStandaloneBulletMarker("o", isSymbolOrMonoFont = false, hasRightSiblingOnSameRow = true))
         assertTrue(PdfLayoutGeometry.isStandaloneBulletMarker("•", isSymbolOrMonoFont = false, hasRightSiblingOnSameRow = false))
         assertFalse(PdfLayoutGeometry.isStandaloneBulletMarker("o", isSymbolOrMonoFont = false, hasRightSiblingOnSameRow = false))
+        assertFalse(PdfLayoutGeometry.isStandaloneBulletMarker("o", isSymbolOrMonoFont = false, hasRightSiblingOnSameRow = true, hasLeftSiblingOnSameRow = true))
+        assertFalse(PdfLayoutGeometry.isStandaloneBulletMarker("o", isSymbolOrMonoFont = false, hasRightSiblingOnSameRow = true, hasBulletTabGapToRight = false))
+        for (bodyCh in listOf("l", "n", "q", "u", "v", "p", "x")) {
+            assertFalse(
+                "Body font '$bodyCh' must not be treated as a bullet marker",
+                PdfLayoutGeometry.isStandaloneBulletMarker(bodyCh, isSymbolOrMonoFont = false, hasRightSiblingOnSameRow = true)
+            )
+            assertTrue(
+                "Symbol font '$bodyCh' at row start with tab gap should be allowed as a bullet marker",
+                PdfLayoutGeometry.isStandaloneBulletMarker(bodyCh, isSymbolOrMonoFont = true, hasRightSiblingOnSameRow = true)
+            )
+        }
         assertFalse(PdfLayoutGeometry.isStandaloneBulletMarker("banka", isSymbolOrMonoFont = false, hasRightSiblingOnSameRow = true))
     }
 

@@ -13,6 +13,7 @@ import com.adobebetter.app.data.model.PdfPageDescriptor
 import com.adobebetter.app.data.model.PdfStrokePath
 import com.adobebetter.app.data.model.PdfTextEditItem
 import com.adobebetter.app.data.model.PendingPdfEdits
+import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
@@ -33,6 +34,7 @@ import java.io.OutputStream
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -312,6 +314,14 @@ class PdfEditEngine(private val context: Context) {
         val cropBox = page.cropBox ?: page.mediaBox
         val pdfCrop = PdfCropBox(cropBox.lowerLeftX, cropBox.lowerLeftY, cropBox.width, cropBox.height)
         val pageRot = PdfCoordinateMapper.normalizeRotation(page.rotation)
+        val userUnit = runCatching {
+            page.cosObject.getFloat(COSName.getPDFName("UserUnit"))
+        }.getOrNull()?.takeIf { it.isFinite() && it > 0.01f } ?: 1f
+        val (dispW, dispH) = PdfCoordinateMapper.displayedPageSize(pdfCrop, pageRot)
+        val pageScale = (min(dispW, dispH) / 595f).coerceIn(0.15f, 30f)
+        val maxFontPt = max(48f, dispW * 0.14f)
+        val minFontPt = (4.5f * pageScale).coerceAtLeast(3.5f)
+        val stepPt = (0.35f * pageScale).coerceAtLeast(0.35f)
 
         // 1. Replace or remove embedded XObjects in-place when targeted
         for (imgEdit in imageEdits) {
@@ -381,22 +391,28 @@ class PdfEditEngine(private val context: Context) {
                 val coverUser = PdfCoordinateMapper.normalizedRectToPdfRect(coverNorm, pdfCrop, pageRot)
                 val font = fonts.pick(textEdit.fontFamily, textEdit.isBold, textEdit.isItalic)
                 val targetUser = PdfCoordinateMapper.normalizedRectToPdfRect(textEdit.rect, pdfCrop, pageRot)
-                val boxW = (if (pageRot == 90 || pageRot == 270) targetUser.height else targetUser.width).coerceAtLeast(14f)
-                val boxH = (if (pageRot == 90 || pageRot == 270) targetUser.width else targetUser.height).coerceAtLeast(10f)
+                val boxW = (if (pageRot == 90 || pageRot == 270) targetUser.height else targetUser.width).coerceAtLeast(14f * pageScale)
+                val boxH = (if (pageRot == 90 || pageRot == 270) targetUser.width else targetUser.height).coerceAtLeast(10f * pageScale)
+                val initialFontPt = (textEdit.fontSizePt / userUnit).coerceIn(minFontPt, maxFontPt)
 
                 val (fittedFontSize, lines, leadingFactor) = if (textEdit.text.isBlank()) {
-                    Triple(textEdit.fontSizePt.coerceIn(5.0f, 48f), emptyList(), 1.15f)
+                    Triple(initialFontPt, emptyList(), 1.15f)
                 } else if (textEdit.autoFitToBounds) {
                     fitTextToBox(
                         text = textEdit.text,
                         font = font,
-                        initialFontSizePt = textEdit.fontSizePt,
-                        maxWidthPt = max(10f, boxW - 1f),
-                        maxHeightPt = boxH
+                        initialFontSizePt = initialFontPt,
+                        maxWidthPt = max(10f * pageScale, boxW - 1f * pageScale),
+                        maxHeightPt = boxH,
+                        minFontPt = minFontPt,
+                        maxFontPt = maxFontPt,
+                        stepPt = stepPt,
+                        minFloorPt = (3.5f * pageScale).coerceAtLeast(3.5f)
                     )
                 } else {
-                    val fs = textEdit.fontSizePt.coerceIn(6f, 72f)
-                    val wrapped = wrapTextToWidth(textEdit.text, font, fs, max(24f, boxW))
+                    val maxManualPt = max(72f, dispW * 0.18f)
+                    val fs = (textEdit.fontSizePt / userUnit).coerceIn(max(6f, minFontPt), maxManualPt)
+                    val wrapped = wrapTextToWidth(textEdit.text, font, fs, max(24f * pageScale, boxW))
                     Triple(fs, wrapped, 1.22f)
                 }
 
@@ -406,7 +422,7 @@ class PdfEditEngine(private val context: Context) {
                         FittedBlockMetric(
                             id = textEdit.id,
                             groupSignature = sig,
-                            originalSize = textEdit.fontSizePt.coerceIn(5.0f, 48f),
+                            originalSize = initialFontPt,
                             fittedSize = fittedFontSize,
                             rect = textEdit.rect
                         )
@@ -432,9 +448,14 @@ class PdfEditEngine(private val context: Context) {
                 val textEdit = draw.edit
                 if (textEdit.autoFitToBounds && textEdit.text.isNotBlank()) {
                     val harmonizedPt = harmonizedPtMap[textEdit.id]
-                    if (harmonizedPt != null && harmonizedPt < draw.fittedFontSize - 0.05f) {
+                    if (harmonizedPt != null && harmonizedPt < draw.fittedFontSize - 0.05f * pageScale) {
                         draw.fittedFontSize = harmonizedPt
-                        draw.lines = wrapTextToWidth(textEdit.text, draw.font, harmonizedPt, max(10f, draw.boxW - 1f))
+                        draw.lines = wrapTextToWidth(
+                            textEdit.text,
+                            draw.font,
+                            harmonizedPt,
+                            max(10f * pageScale, draw.boxW - 1f * pageScale)
+                        )
                     }
                 }
 
@@ -593,10 +614,14 @@ class PdfEditEngine(private val context: Context) {
         font: PDType0Font,
         initialFontSizePt: Float,
         maxWidthPt: Float,
-        maxHeightPt: Float
+        maxHeightPt: Float,
+        minFontPt: Float = 4.5f,
+        maxFontPt: Float = 48f,
+        stepPt: Float = 0.35f,
+        minFloorPt: Float = 3.5f
     ): Triple<Float, List<String>, Float> {
-        val startSize = initialFontSizePt.coerceIn(5.0f, 48f)
-        val minSize = (startSize * 0.40f).coerceAtLeast(3.5f)
+        val startSize = initialFontSizePt.coerceIn(minFontPt, maxFontPt)
+        val minSize = (startSize * 0.40f).coerceAtLeast(minFloorPt)
         val leadingFactor = 1.15f
         var size = startSize
 
@@ -610,7 +635,7 @@ class PdfEditEngine(private val context: Context) {
             if (totalHeight <= maxHeightPt * 1.02f || size <= minSize) {
                 return Triple(size, wrapped, leadingFactor)
             }
-            size = (size - 0.35f).coerceAtLeast(minSize)
+            size = (size - stepPt).coerceAtLeast(minSize)
             if (size == minSize) {
                 val tightWrapped = wrapTextToWidth(text, font, size, maxWidthPt)
                 return Triple(size, tightWrapped, leadingFactor)
